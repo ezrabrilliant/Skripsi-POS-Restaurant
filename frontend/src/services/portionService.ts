@@ -36,6 +36,11 @@ export interface OpnamePayload {
   note?: string
 }
 
+export interface OpnameStatus {
+  doneToday: boolean
+  lastOpnameAt: string | null
+}
+
 export const portionService = {
   list: async (query: ListPortionQuery = {}): Promise<PortionStockView[]> => {
     const params: Record<string, string> = {}
@@ -86,5 +91,10 @@ export const portionService = {
       { note },
     )
     return res.data.data.stock
+  },
+
+  opnameStatus: async (): Promise<OpnameStatus> => {
+    const res = await api.get<ApiResponse<OpnameStatus>>('/stocks/portion/opname-status')
+    return res.data.data
   },
 }

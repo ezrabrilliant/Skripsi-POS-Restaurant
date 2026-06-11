@@ -16,6 +16,11 @@ export function restoNowMinutes(timezone: string, now: Date = new Date()): numbe
 export function isAfterChangeover(s: AppSettings, now: Date = new Date()): boolean {
   return restoNowMinutes(s.timezone, now) >= parseHHMM(s.shiftChangeover)
 }
+// Sesi pagi sudah dimulai (resto-local). Dipakai gate reminder opname supaya tidak
+// muncul dini hari (saat kasir malam masih menutup hari kemarin).
+export function isAfterMorningStart(s: AppSettings, now: Date = new Date()): boolean {
+  return restoNowMinutes(s.timezone, now) >= parseHHMM(s.shiftPagiStart)
+}
 interface ClientOpenInput { type: ShiftType; settings: AppSettings; hasOpenShift: boolean; pagiOpenedToday: boolean; now?: Date }
 export function canOpenClient(i: ClientOpenInput): boolean {
   if (i.hasOpenShift) return false

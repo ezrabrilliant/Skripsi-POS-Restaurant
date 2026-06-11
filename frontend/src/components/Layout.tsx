@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { settingsService } from '@/services/settingsService'
 import ShiftChangeReminder from '@/components/ShiftChangeReminder'
+import OpnameReminder from '@/components/OpnameReminder'
 import {
   LayoutGrid,
   Grid3X3,
@@ -253,6 +254,9 @@ export default function Layout() {
 
       {/* Global shift-change reminder banner (fixed overlay, dismissible per shift) */}
       <ShiftChangeReminder />
+
+      {/* Reminder stok opname harian untuk kasir & waiter (self-gate by role) */}
+      <OpnameReminder />
 
       {/* Sheet "Lainnya" mobile */}
       <Sheet

@@ -1,12 +1,5 @@
 # BAB 4 — PENGUJIAN SISTEM
 
-> **Revisi 2026-06-06 (format SIB).** Mengikuti Pedoman Program SIB + pola `contoh bab 4.pdf` dan `contoh skripsi bab 4.pdf`. Cakupan: UAT + SUS + pengujian efisiensi (durasi transaksi & pencatatan stok). Screenshot di badan bab maksimal 3 (mode desktop); selebihnya di lampiran.
->
-> **Status data:** UAT = nyata (pengujian pada produksi `monosuko.my.id`). SUS = 1 jawaban riil (Kasir Jason) + 5 jawaban ilustratif yang ditandai, menunggu pengisian penuh. Efisiensi = model berbasis 28 transaksi nyata 21–27 Mei 2026 dengan parameter latensi terukur.
-
----
-
-Bab ini membuktikan bahwa sistem *Point of Sale* (POS) Restoran Ayam Bakar Banjar Monosuko telah memenuhi kebutuhan proses bisnis dan kebutuhan informasi restoran, sekaligus menjawab rumusan masalah pada Bab 1. Pengujian dilakukan melalui tiga jenis pengujian yang saling melengkapi. Pertama, *User Acceptance Testing* (UAT) untuk memastikan seluruh fungsi yang dibutuhkan tiap peran pengguna berjalan sesuai proses bisnis. Kedua, *System Usability Scale* (SUS) untuk mengukur tingkat kemudahan penggunaan sistem. Ketiga, pengujian efisiensi yang membandingkan kondisi sebelum (manual, berbasis buku dan kertas) dengan sesudah penerapan sistem, mencakup durasi proses transaksi dan ketertiban pencatatan ketersediaan stok.
 
 ## 4.1 Pengujian UAT (*User Acceptance Testing*)
 

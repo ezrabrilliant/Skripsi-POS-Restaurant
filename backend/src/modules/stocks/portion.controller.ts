@@ -20,6 +20,11 @@ export const handleList = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, { stocks }, 'Daftar stok porsi');
 });
 
+export const handleOpnameStatus = asyncHandler(async (_req: Request, res: Response) => {
+  const status = await portionService.getOpnameStatus();
+  sendSuccess(res, status, 'Status opname hari ini');
+});
+
 export const handleDetail = asyncHandler(async (req: Request, res: Response) => {
   const menuId = parseId(req.params.menuId, 'menuId');
   const limit = req.query.limit ? Number(req.query.limit) : undefined;

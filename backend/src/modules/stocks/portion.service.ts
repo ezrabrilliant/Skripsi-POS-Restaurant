@@ -16,6 +16,8 @@
 import { Prisma, PortionMovementReason, StockType } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { AppError, notFound } from '../../utils/errors';
+import { restoNow } from '../shifts/shift-time';
+import { getShiftWindow } from '../settings/settings.service';
 import type {
   RestockMorningInput,
   EmergencyInInput,
@@ -388,4 +390,38 @@ export async function markHabis(
     return u;
   });
   return toPortionStockView(updated);
+}
+
+// ============================================================
+// Status opname harian (untuk reminder kasir/waiter)
+// ============================================================
+
+export interface OpnameStatus {
+  /// true kalau sudah ada opname yang tercatat pada tanggal kalender resto-local hari ini.
+  doneToday: boolean;
+  /// ISO timestamp opname terakhir (kapanpun), null kalau belum pernah opname.
+  lastOpnameAt: string | null;
+}
+
+/// Status "stok opname hari ini sudah dilakukan?". Opname tercatat sebagai movement
+/// reason=manualAdjust dengan note prefix "Opname" (frontend selalu kirim note:'Opname';
+/// markHabis pakai note "Mark habis:" → tidak ikut). Tanggal dibandingkan di timezone
+/// resto (restoNow) supaya batas hari benar.
+/// Catatan keterbatasan: opname yang SEMUA item-nya cocok (selisih 0) tidak menulis
+/// movement apapun, jadi tidak terdeteksi (reminder bisa tetap muncul) - dianggap
+/// dapat diterima untuk sekadar nudge.
+export async function getOpnameStatus(): Promise<OpnameStatus> {
+  const { timezone } = await getShiftWindow();
+  const last = await prisma.portionMovement.findFirst({
+    where: {
+      reason: PortionMovementReason.manualAdjust,
+      note: { startsWith: 'Opname' },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { createdAt: true },
+  });
+  if (!last) return { doneToday: false, lastOpnameAt: null };
+  const todayKey = restoNow(timezone).dateOnly.getTime();
+  const lastKey = restoNow(timezone, last.createdAt).dateOnly.getTime();
+  return { doneToday: lastKey === todayKey, lastOpnameAt: last.createdAt.toISOString() };
 }

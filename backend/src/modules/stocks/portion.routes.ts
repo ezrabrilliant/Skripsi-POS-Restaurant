@@ -10,6 +10,7 @@ import {
   handleRestockMorning,
   handleEmergencyIn,
   handleOpname,
+  handleOpnameStatus,
   handleMarkHabis,
 } from './portion.controller';
 
@@ -18,6 +19,7 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/', handleList);
+router.get('/opname-status', handleOpnameStatus);
 router.post('/restock-morning', handleRestockMorning);
 router.post('/emergency-in', handleEmergencyIn);
 router.post('/opname', handleOpname);

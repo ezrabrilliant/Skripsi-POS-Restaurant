@@ -44,7 +44,7 @@ bagian yang dimaksud "ribet" — dokumen ini menjelaskannya selangkah demi selan
 
 ---
 
-## Konsep Kunci: Jenis Stok & "SKU Tersembunyi"
+## Konsep Kunci: Jenis Stok & SKU
 
 Setiap menu/komponen punya **jenis stok**:
 
@@ -97,7 +97,7 @@ yang bisa dijual, dengan **harga eksak** dan **target stok** sendiri.
 ```
 
 Hal penting:
-- **Harga per kombinasi bersifat eksak**, bukan penjumlahan ("Paha +Rp0, Bakar +Rp2rb").
+- **Harga per kombinasi**, bukan penjumlahan ("Paha +Rp0, Bakar +Rp2rb").
   Ini sengaja supaya owner bebas menetapkan harga tiap kombinasi tanpa terpaksa rumus
   aditif (mis. Dada bisa lebih mahal dari Paha walau "Bakar"-nya sama).
 - **Tiap varian menunjuk ke satu SKU stok** (rak gudang). Saat "Ayam Bakar (Paha)"
@@ -163,7 +163,7 @@ Di belakang layar, sistem **menjabarkannya (fan-out)** menjadi tiga hal sekaligu
    Modal ini **tidak pernah ditampilkan ke kasir/publik** (rahasia owner).
 3. **Tambah harga upcharge** dari opsi yang dipilih (mis. Jumbo).
 
-> Inilah inti "keribetan" yang berguna: **kasir cukup pilih satu menu**, sistem
+> **kasir cukup pilih satu menu**, sistem
 > otomatis tahu rak stok mana yang harus dikurangi, berapa modalnya, dan berapa harga
 > akhirnya — tanpa kasir perlu paham SKU stok di belakang.
 
@@ -176,7 +176,7 @@ struk/riwayat:
 - **Pilihan slot paket** (mis. "Lauk: Paha", "Minum: Es Teh Jumbo").
 - **Free-preference** (mis. "Suhu: Dingin") — ditandai khusus karena tak memengaruhi
   stok/harga.
-- **Catatan bebas** dari waiter (mis. "pedas level 2", "kurang manis").
+- **Catatan bebas** dari waiter (mis. "pedas", "kurang manis").
 
 Sehingga di struk, satu baris paket tetap menampilkan rincian yang dipilih pelanggan.
 
