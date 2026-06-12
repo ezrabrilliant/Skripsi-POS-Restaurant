@@ -535,6 +535,26 @@ async function resolveItems(
   return resolved;
 }
 
+/// Ground truth BARU: stok TIDAK boleh minus. Dipanggil SETELAH tiap
+/// portionStock decrement (yang mengembalikan currentQty terbaru). Aman dari race
+/// karena decrement SQL atomik + di dalam $transaction (row-lock InnoDB): order kedua
+/// yang barengan melihat nilai ter-decrement order pertama → ditolak. Agregasi otomatis:
+/// beberapa decrement berurutan menumpuk di baris yang sama. throw → rollback semua.
+async function assertStockNotNegative(
+  tx: Prisma.TransactionClient,
+  menuId: number,
+  currentQtyAfter: number,
+  decBy: number,
+): Promise<void> {
+  if (currentQtyAfter >= 0) return;
+  const m = await tx.menu.findUnique({ where: { id: menuId }, select: { name: true } });
+  const available = currentQtyAfter + decBy; // stok sebelum decrement item ini
+  throw new AppError(
+    `Stok "${m?.name ?? `menu #${menuId}`}" tidak cukup. Sisa ${available}, butuh ${decBy}.`,
+    400,
+  );
+}
+
 /// Dijalankan di dalam $transaction. Buat TransactionItem, decrement PortionStock,
 /// insert PortionMovement audit, + persist TransactionItemSelection untuk setiap item.
 async function persistItemsAndDecrement(
@@ -578,6 +598,7 @@ async function persistItemsAndDecrement(
         where: { menuId: ded.menuId },
         data: { currentQty: { decrement: decBy } },
       });
+      await assertStockNotNegative(tx, ded.menuId, updated.currentQty, decBy);
       await tx.portionMovement.create({
         data: {
           menuId: ded.menuId,
@@ -1158,6 +1179,7 @@ export async function updateTransactionItem(
             where: { menuId: ded.menuId },
             data: { currentQty: { decrement: amount } },
           });
+          await assertStockNotNegative(tx, ded.menuId, updated.currentQty, amount);
           await tx.portionMovement.create({
             data: {
               menuId: ded.menuId,
@@ -1273,6 +1295,7 @@ export async function changeTransactionItemVariant(
       const decBy = ded.qty * item.qty;
       const delta = -decBy;
       const updated = await tx.portionStock.update({ where: { menuId: ded.menuId }, data: { currentQty: { decrement: decBy } } });
+      await assertStockNotNegative(tx, ded.menuId, updated.currentQty, decBy);
       await tx.portionMovement.create({
         data: {
           menuId: ded.menuId, delta, reason: PortionMovementReason.order,
