@@ -1,7 +1,6 @@
 // REV 2.11 pages index. Drop PurchasesPage (belanja subsystem removed).
 
 export { default as LoginPage } from './LoginPage'
-export { default as POSPage } from './POSPage'
 export { default as TablesPage } from './TablesPage'
 export { default as HistoryPage } from './HistoryPage'
 export { default as SettlementPage } from './SettlementPage'

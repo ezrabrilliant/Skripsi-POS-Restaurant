@@ -132,45 +132,51 @@ interface ValidationErrors {
 }
 
 function validate(state: FormState): ValidationErrors {
-  const errs: ValidationErrors = {}
-  if (!state.name.trim()) errs.name = 'Nama wajib diisi'
-  if (!state.category.trim()) errs.category = 'Kategori wajib diisi'
-  if (state.price <= 0) errs.price = 'Harga harus lebih dari 0'
+  const errors: ValidationErrors = {}
+  if (!state.name.trim()) {
+    errors.name = 'Nama wajib diisi'
+  }
+  if (!state.category.trim()) {
+    errors.category = 'Kategori wajib diisi'
+  }
+  if (state.price <= 0) {
+    errors.price = 'Harga harus lebih dari 0'
+  }
 
   if (state.mode === 'variant') {
     const rows = computeVariantRows(state.variantState, state.price)
-    const affectsGroups = state.variantState.groups.filter((g) => g.affectsVariant)
+    const affectsGroups = state.variantState.groups.filter((group) => group.affectsVariant)
     if (affectsGroups.length === 0) {
-      errs.variant = 'Tambahkan minimal 1 grup "ubah harga/stok"'
-    } else if (state.variantState.groups.some((g) => !g.name.trim())) {
-      errs.variant = 'Setiap grup harus punya nama'
+      errors.variant = 'Tambahkan minimal 1 grup "ubah harga/stok"'
+    } else if (state.variantState.groups.some((group) => !group.name.trim())) {
+      errors.variant = 'Setiap grup harus punya nama'
     } else if (
       state.variantState.groups.some(
-        (g) => !g.optionLabels.some((o) => o.trim()),
+        (group) => !group.optionLabels.some((label) => label.trim()),
       )
     ) {
-      errs.variant = 'Setiap grup harus punya minimal 1 opsi terisi'
+      errors.variant = 'Setiap grup harus punya minimal 1 opsi terisi'
     } else if (rows.length === 0) {
-      errs.variant = 'Belum ada kombinasi varian yang terbentuk'
+      errors.variant = 'Belum ada kombinasi varian yang terbentuk'
     }
   }
 
   if (state.mode === 'paket') {
     const paket = state.paketState
-    const hasFixed = paket.fixedItems.some((f) => f.targetMenuId !== null)
+    const hasFixed = paket.fixedItems.some((fixedItem) => fixedItem.targetMenuId !== null)
     const hasChoice = paket.choices.length > 0
     if (!hasFixed && !hasChoice) {
-      errs.paket = 'Tambahkan minimal 1 item tetap atau 1 slot pilihan'
-    } else if (paket.choices.some((c) => !c.label.trim())) {
-      errs.paket = 'Setiap slot pilihan harus punya label'
+      errors.paket = 'Tambahkan minimal 1 item tetap atau 1 slot pilihan'
+    } else if (paket.choices.some((choice) => !choice.label.trim())) {
+      errors.paket = 'Setiap slot pilihan harus punya label'
     } else if (
-      paket.choices.some((c) => c.options.filter((o) => o.label.trim()).length === 0)
+      paket.choices.some((choice) => choice.options.filter((option) => option.label.trim()).length === 0)
     ) {
-      errs.paket = 'Setiap slot pilihan harus punya minimal 1 opsi'
+      errors.paket = 'Setiap slot pilihan harus punya minimal 1 opsi'
     }
   }
 
-  return errs
+  return errors
 }
 
 /**
@@ -195,48 +201,50 @@ function preSubmitToastError(
       return 'Paket butuh minimal 1 komponen'
     }
     // Setiap item tetap wajib punya menu target.
-    for (let i = 0; i < paket.fixedItems.length; i++) {
-      if (paket.fixedItems[i].targetMenuId === null) {
-        return `Item tetap ${i + 1} belum dipilih menunya`
+    for (let index = 0; index < paket.fixedItems.length; index++) {
+      if (paket.fixedItems[index].targetMenuId === null) {
+        return `Item tetap ${index + 1} belum dipilih menunya`
       }
     }
     // Setiap slot pilihan wajib ≥1 opsi, dan tiap opsi wajib menu target.
-    for (let i = 0; i < paket.choices.length; i++) {
-      const c = paket.choices[i]
-      const slotName = c.label.trim() || `Pilihan ${i + 1}`
-      if (!c.label.trim()) {
-        return `Pilihan ${i + 1} belum punya nama`
+    for (let index = 0; index < paket.choices.length; index++) {
+      const choice = paket.choices[index]
+      const slotName = choice.label.trim() || `Pilihan ${index + 1}`
+      if (!choice.label.trim()) {
+        return `Pilihan ${index + 1} belum punya nama`
       }
-      const realOptions = c.options.filter((o) => o.label.trim())
+      const realOptions = choice.options.filter((option) => option.label.trim())
       if (realOptions.length === 0) {
         return `Komponen "${slotName}" belum punya opsi`
       }
-      for (let j = 0; j < c.options.length; j++) {
-        const o = c.options[j]
-        if (!o.label.trim()) continue
-        if (o.targetMenuId === null) {
-          return `Opsi "${o.label.trim()}" di "${slotName}" belum dipilih menunya`
+      for (let optionIndex = 0; optionIndex < choice.options.length; optionIndex++) {
+        const option = choice.options[optionIndex]
+        if (!option.label.trim()) {
+          continue
+        }
+        if (option.targetMenuId === null) {
+          return `Opsi "${option.label.trim()}" di "${slotName}" belum dipilih menunya`
         }
       }
     }
   }
 
   if (state.mode === 'variant') {
-    const v = state.variantState
-    const affectsGroups = v.groups.filter((g) => g.affectsVariant)
+    const variantState = state.variantState
+    const affectsGroups = variantState.groups.filter((group) => group.affectsVariant)
     if (affectsGroups.length === 0) {
       return 'Tambahkan minimal 1 grup "ubah harga/stok"'
     }
-    for (let i = 0; i < v.groups.length; i++) {
-      const g = v.groups[i]
-      if (!g.name.trim()) {
-        return `Grup ${i + 1} belum punya nama`
+    for (let index = 0; index < variantState.groups.length; index++) {
+      const group = variantState.groups[index]
+      if (!group.name.trim()) {
+        return `Grup ${index + 1} belum punya nama`
       }
-      if (!g.optionLabels.some((o) => o.trim())) {
-        return `Grup "${g.name.trim()}" belum punya opsi`
+      if (!group.optionLabels.some((label) => label.trim())) {
+        return `Grup "${group.name.trim()}" belum punya opsi`
       }
     }
-    const rows = computeVariantRows(v, state.price)
+    const rows = computeVariantRows(variantState, state.price)
     if (rows.length === 0) {
       return 'Belum ada kombinasi varian yang terbentuk'
     }
@@ -286,7 +294,7 @@ function buildPayload(
 
 export function MenuFormModal({ existing, onClose, onSuccess, createSku = false }: MenuFormModalProps) {
   const toast = useToast()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
 
   // Edit mode: fetch detail lengkap (optionGroups + variants + paketComponents).
   // List item mungkin sudah punya nested catalog, tapi detail lebih authoritative.
@@ -319,44 +327,44 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
   })
 
   const categoryOptions = useMemo(() => {
-    const set = new Set(allMenus.map((m) => m.category).filter(Boolean))
+    const set = new Set(allMenus.map((menu) => menu.category).filter(Boolean))
     return Array.from(set)
       .sort()
-      .map((c) => ({ value: c, label: c }))
+      .map((category) => ({ value: category, label: category }))
   }, [allMenus])
 
   const menuNameById = useMemo(
-    () => new Map(allMenus.map((m) => [m.id, m.name])),
+    () => new Map(allMenus.map((menu) => [menu.id, menu.name])),
     [allMenus],
   )
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setState((prev) => ({ ...prev, [key]: value }))
+    setState((previousState) => ({ ...previousState, [key]: value }))
   }
 
   const mutation = useMutation({
     mutationFn: () => menuService.upsert(buildPayload(state, menuNameById), existing?.id),
     onSuccess: () => {
       toast.success(existing ? 'Menu diperbarui' : 'Menu dibuat')
-      qc.invalidateQueries({ queryKey: ['menus'] })
+      queryClient.invalidateQueries({ queryKey: ['menus'] })
       onSuccess()
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const handleSubmit = () => {
     setSubmitted(true)
-    const errs = validate(state)
-    setErrors(errs)
-    if (Object.keys(errs).length > 0) {
+    const validationErrors = validate(state)
+    setErrors(validationErrors)
+    if (Object.keys(validationErrors).length > 0) {
       toast.error('Ada field yang belum lengkap')
       return
     }
     // Pre-submit guard varian/paket: toast jelas + sebut slot yang bermasalah,
     // cegah save silent-broken / 422 dari backend.
-    const preErr = preSubmitToastError(state, menuNameById)
-    if (preErr) {
-      toast.error(preErr)
+    const preSubmitError = preSubmitToastError(state, menuNameById)
+    if (preSubmitError) {
+      toast.error(preSubmitError)
       return
     }
     mutation.mutate()
@@ -366,7 +374,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
     if (submitted) setErrors(validate(state))
   }, [state, submitted])
 
-  const switchToSimple = () => setState((prev) => ({ ...prev, mode: 'simple' }))
+  const switchToSimple = () => setState((previousState) => ({ ...previousState, mode: 'simple' }))
 
   // Laba & margin% live-preview (sumber tunggal sama dengan kolom Laba di katalog).
   const margin = computeMargin(state.price, state.cost)
@@ -374,7 +382,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && !mutation.isPending && onClose()}
+      onOpenChange={(isOpen) => !isOpen && !mutation.isPending && onClose()}
       title={existing ? `Edit: ${existing.name}` : createSku ? 'Tambah SKU (item stok)' : 'Tambah Menu Baru'}
       size="lg"
       preventOutsideClose={mutation.isPending}
@@ -409,7 +417,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
         <Input
           label="Nama Menu"
           value={state.name}
-          onChange={(e) => update('name', e.target.value)}
+          onChange={(event) => update('name', event.target.value)}
           placeholder="Mis. Paha Ayam Bakar"
           error={errors.name}
           required
@@ -420,7 +428,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
           <ComboboxFree
             label="Kategori"
             value={state.category}
-            onValueChange={(v) => update('category', v)}
+            onValueChange={(value) => update('category', value)}
             options={categoryOptions}
             placeholder="Pilih atau ketik baru"
             searchPlaceholder="Cari kategori..."
@@ -433,7 +441,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
             type="number"
             inputMode="numeric"
             value={state.price || ''}
-            onChange={(e) => update('price', Number(e.target.value) || 0)}
+            onChange={(event) => update('price', Number(event.target.value) || 0)}
             min={0}
             step={1000}
             placeholder="0"
@@ -455,7 +463,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
               label="Harga Modal / COGS (Rp)"
               type="number" inputMode="numeric"
               value={state.cost || ''}
-              onChange={(e) => update('cost', Number(e.target.value) || 0)}
+              onChange={(event) => update('cost', Number(event.target.value) || 0)}
               min={0} step={1000} placeholder="0"
               helper="Modal per porsi (untuk laba). Boleh dikosongkan = 0."
             />
@@ -475,7 +483,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
             <Checkbox
               label="Lacak stok porsi (hitung sisa & ingatkan saat menipis)"
               checked={state.stockType === 'portion'}
-              onCheckedChange={(c) => update('stockType', c ? 'portion' : 'nonStock')}
+              onCheckedChange={(checked) => update('stockType', checked ? 'portion' : 'nonStock')}
             />
             <p className="text-caption text-neutral-500 mt-1">
               {state.stockType === 'portion'
@@ -492,7 +500,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
             type="number"
             inputMode="numeric"
             value={state.minStock}
-            onChange={(e) => update('minStock', Number(e.target.value) || 0)}
+            onChange={(event) => update('minStock', Number(event.target.value) || 0)}
             min={0}
             helper="Reminder muncul di dashboard saat qty saat ini ≤ angka ini."
           />
@@ -564,7 +572,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
               </div>
               <VariantBuilder
                 value={state.variantState}
-                onChange={(v) => update('variantState', v)}
+                onChange={(value) => update('variantState', value)}
                 basePrice={state.price}
                 excludeMenuName={existing?.name}
               />
@@ -596,7 +604,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
               </div>
               <PaketBuilder
                 value={state.paketState}
-                onChange={(v) => update('paketState', v)}
+                onChange={(value) => update('paketState', value)}
                 excludeMenuName={existing?.name}
               />
               {errors.paket && (
@@ -619,7 +627,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
                   : 'Item stok aktif (bisa dipakai jenis menu lain)'
               }
               checked={state.isActive}
-              onCheckedChange={(c) => update('isActive', c)}
+              onCheckedChange={(checked) => update('isActive', checked)}
             />
           </div>
         )}

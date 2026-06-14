@@ -393,6 +393,10 @@ export interface CartItem {
   /** REV 2.10: free-preference (grup affectsVariant=false, mis. Suhu). Tidak
    * pengaruh harga/stok - cuma display + dipersist sebagai TransactionItemSelection. */
   preferences?: { groupLabel: string; chosenLabel: string }[] | null
+  /** REV stok: konsumsi stok per unit item ini, hasil resolve saat ditambahkan
+   *  (mirror backend resolveStockTargets). Dipakai reservedStockByMenu untuk cap +
+   *  badge stok. Boleh kosong/undefined untuk item nonStock atau data lama. */
+  stockUsage?: { menuId: number; qty: number }[]
   subtotal: number
 }
 

@@ -4,9 +4,13 @@
 //
 // REV 2.10: CartItem carry variantId/variantLabel + paketChoices + preferences.
 // addItem accept richer payload (variantId/variantLabel/paketChoices/preferences/
-// unitPrice). Item dengan varian/paketChoices/preferences SELALU jadi row terpisah
-// (tidak di-merge); simple item polos tetap merge by menuId. unitPrice override
-// menu.price supaya subtotal pakai harga varian.
+// unitPrice). unitPrice override menu.price supaya subtotal pakai harga varian.
+//
+// REV stok: addItem simpan stockUsage (konsumsi stok per unit, hasil resolve).
+// Merge item HANYA kalau signature penuh identik (menuId + variantId + paketChoices
+// deep-equal order-independent + preferences + notes + subOptionsSelected). Jadi
+// Paket C {Rawon, Teh} 2x → 1 row qty 2; tapi {Rawon, Teh} vs {Rawon, Air} → 2 row.
+// stockUsage TIDAK ikut signature (turunan dari selection → redundan).
 //
 // CATATAN HYDRATION: Zustand persist hydrate state lama dari localStorage via
 // Object.assign - kalau key di store baru bentrok dengan persisted value lama
@@ -31,6 +35,8 @@ interface AddItemOptions {
   unitPrice?: number
   notes?: string
   qty?: number
+  /** REV stok: konsumsi stok per unit, hasil resolve saat ditambahkan. */
+  stockUsage?: CartItem['stockUsage']
 }
 
 interface AddItemInput extends AddItemOptions {
@@ -40,24 +46,27 @@ interface AddItemInput extends AddItemOptions {
   subOptionsSelected?: Record<string, string> | null
 }
 
+// CartState = "bentuk" isi store: data apa saja yang disimpan + fungsi apa saja
+// yang bisa dipakai untuk mengubahnya.
 interface CartState {
+  // ---- Data ----
   items: CartItem[]
   orderType: OrderType
   tableNumber: number | null
 
-  // Add
+  // ---- Fungsi: tambah item ----
   addItem: (input: AddItemInput) => void
 
-  // Mutations per item id
+  // ---- Fungsi: ubah item tertentu (berdasarkan id) ----
   updateQty: (id: string, qty: number) => void
   updateNotes: (id: string, notes: string) => void
   removeItem: (id: string) => void
 
-  // Order metadata
+  // ---- Fungsi: data order (tipe order + meja) ----
   setOrderType: (type: OrderType) => void
-  setTableNumber: (n: number | null) => void
+  setTableNumber: (tableNumber: number | null) => void
 
-  // Reset
+  // ---- Fungsi: reset ----
   clearCart: () => void
   /// REV 2.4: hanya kosongkan items, tableNumber + orderType dipertahankan.
   /// Dipakai POSPage saat user pindah meja - clear residue input tanpa reset
@@ -65,6 +74,7 @@ interface CartState {
   clearItems: () => void
 }
 
+// Bikin 1 objek CartItem baru dari input addItem: isi field default + hitung subtotal awal.
 function makeCartItem(input: AddItemInput): CartItem {
   const qty = input.qty ?? 1
   // REV 2.10: unitPrice override (varian) > price (menu base).
@@ -81,99 +91,166 @@ function makeCartItem(input: AddItemInput): CartItem {
     variantLabel: input.variantLabel ?? null,
     paketChoices: input.paketChoices ?? null,
     preferences: input.preferences ?? null,
+    stockUsage: input.stockUsage,
     subtotal: unitPrice * qty,
   }
 }
 
+// Hitung ulang subtotal 1 item setelah qty-nya berubah (harga per unit × qty baru).
 function recomputeSubtotal(item: CartItem, qty: number): CartItem {
   return { ...item, qty, subtotal: item.price * qty }
 }
 
-/// 2 item dianggap "sama" (aggregable) HANYA kalau menu polos simple: sama menuId +
-/// notes kosong di keduanya + sama subOptionsSelected JSON + TIDAK ada varian/paket/
-/// preference di keduanya. Item dengan varian/paketChoices/preferences SELALU jadi
-/// entry terpisah supaya jelas di struk + selection-nya tidak ketukar.
-function isSameAggregable(
-  a: CartItem,
-  b: {
-    menuId: number
-    subOptionsSelected: Record<string, string> | null
-    notes: string
-    hasVariantOrPaketOrPref: boolean
-  },
-): boolean {
-  if (a.menuId !== b.menuId) return false
-  if ((a.notes ?? '') !== '' || (b.notes ?? '') !== '') return false
-  // REV 2.10: kalau salah satu punya varian/paket/preference → tidak aggregable.
-  if (b.hasVariantOrPaketOrPref) return false
-  if (a.variantId != null) return false
-  if (a.paketChoices && Object.keys(a.paketChoices).length > 0) return false
-  if (a.preferences && a.preferences.length > 0) return false
-  return JSON.stringify(a.subOptionsSelected ?? null) === JSON.stringify(b.subOptionsSelected ?? null)
+type CartLineSignatureInput = {
+  menuId: number
+  variantId?: CartItem['variantId']
+  paketChoices?: CartItem['paketChoices']
+  preferences?: CartItem['preferences']
+  notes?: CartItem['notes']
+  subOptionsSelected?: CartItem['subOptionsSelected']
 }
 
+/// Kanonik signature untuk 1 line cart. 2 item di-merge HANYA kalau signature-nya
+/// sama persis: menuId + variantId + paketChoices (deep, order-independent atas slot
+/// key) + preferences + notes + subOptionsSelected. stockUsage TIDAK ikut (turunan
+/// dari selection → redundan). Object dirakit eksplisit dengan key terurut supaya
+/// JSON.stringify deterministik (urutan insert tidak mempengaruhi hasil).
+export function cartLineSignature(item: CartLineSignatureInput): string {
+  const paket = item.paketChoices ?? null
+  const paketCanonical = paket
+    ? Object.keys(paket)
+        .sort()
+        .map((slot) => {
+          const choice = paket[slot]!
+          return {
+            slot,
+            targetMenuId: choice.targetMenuId,
+            variantId: choice.variantId ?? null,
+            chosenLabel: choice.chosenLabel,
+          }
+        })
+    : null
+  return JSON.stringify({
+    menuId: item.menuId,
+    variantId: item.variantId ?? null,
+    paketChoices: paketCanonical,
+    preferences: item.preferences ?? null,
+    notes: item.notes ?? '',
+    subOptionsSelected: item.subOptionsSelected ?? null,
+  })
+}
+
+// ============================================================
+// useCartStore = store keranjang yang dipakai bareng se-aplikasi.
+//
+// Susunannya (bawaan Zustand, tidak bisa diubah):
+//   create<CartState>()( persist( (set, get) => ({ ...isi store... }), { ...setelan... } ) )
+//     - create  : bikin store-nya.
+//     - persist : bungkus biar isi store otomatis ke-save ke localStorage browser
+//                 (keranjang tidak hilang saat halaman di-refresh).
+//     - (set, get) => ({...}) : definisi isi store.
+//         set(...) = UBAH data (komponen yang baca otomatis ikut ter-update).
+//         get()    = BACA data terkini.
+// ============================================================
 export const useCartStore = create<CartState>()(
   persist(
     (set, get) => ({
+      // ---- Data awal ----
       items: [],
       orderType: 'dineIn',
       tableNumber: null,
 
+      // Tambah item ke keranjang.
+      // Kalau item dengan pilihan SAMA PERSIS sudah ada (signature sama), qty-nya
+      // digabung ke baris itu. Kalau belum ada, bikin baris baru di akhir.
       addItem: (input) => {
         const items = get().items
-        const hasVariantOrPaketOrPref =
-          input.variantId != null ||
-          !!(input.paketChoices && Object.keys(input.paketChoices).length > 0) ||
-          !!(input.preferences && input.preferences.length > 0)
-        const idx = items.findIndex((it) =>
-          isSameAggregable(it, {
-            menuId: input.menuId,
-            subOptionsSelected: input.subOptionsSelected ?? null,
-            notes: input.notes ?? '',
-            hasVariantOrPaketOrPref,
-          }),
-        )
-        if (idx >= 0) {
-          const existing = items[idx]!
-          const updated = recomputeSubtotal(existing, existing.qty + (input.qty ?? 1))
-          set({ items: items.map((it, i) => (i === idx ? updated : it)) })
+        const signature = cartLineSignature(input)
+        const index = items.findIndex((item) => cartLineSignature(item) === signature)
+
+        if (index >= 0) {
+          // Sudah ada: tambahkan qty ke baris yang cocok.
+          const existing = items[index]!
+          const addedQty = input.qty ?? 1
+          const updatedItem = recomputeSubtotal(existing, existing.qty + addedQty)
+
+          const updatedItems = items.map((item, position) => {
+            if (position === index) {
+              return updatedItem
+            }
+            return item
+          })
+          set({ items: updatedItems })
         } else {
+          // Belum ada: bikin baris baru.
           set({ items: [...items, makeCartItem(input)] })
         }
       },
 
+      // Ubah jumlah (qty) 1 item. Kalau qty jadi 0 atau kurang, item-nya dihapus.
       updateQty: (id, qty) => {
         if (qty <= 0) {
-          set({ items: get().items.filter((it) => it.id !== id) })
+          const remainingItems = get().items.filter((item) => item.id !== id)
+          set({ items: remainingItems })
           return
         }
-        set({
-          items: get().items.map((it) => (it.id === id ? recomputeSubtotal(it, qty) : it)),
+
+        const updatedItems = get().items.map((item) => {
+          if (item.id === id) {
+            return recomputeSubtotal(item, qty)
+          }
+          return item
         })
+        set({ items: updatedItems })
       },
 
+      // Ubah catatan (notes) 1 item.
       updateNotes: (id, notes) => {
-        set({
-          items: get().items.map((it) => (it.id === id ? { ...it, notes } : it)),
+        const updatedItems = get().items.map((item) => {
+          if (item.id === id) {
+            return { ...item, notes }
+          }
+          return item
         })
+        set({ items: updatedItems })
       },
 
+      // Hapus 1 item dari keranjang berdasarkan id-nya.
       removeItem: (id) => {
-        set({ items: get().items.filter((it) => it.id !== id) })
+        const remainingItems = get().items.filter((item) => item.id !== id)
+        set({ items: remainingItems })
       },
 
+      // Ganti tipe order (dineIn / takeaway).
+      // Kalau pindah ke takeaway, nomor meja dikosongkan (takeaway tidak pakai meja).
       setOrderType: (type) => {
-        set({ orderType: type, tableNumber: type === 'takeaway' ? null : get().tableNumber })
+        let nextTableNumber = get().tableNumber
+        if (type === 'takeaway') {
+          nextTableNumber = null
+        }
+        set({ orderType: type, tableNumber: nextTableNumber })
       },
 
-      setTableNumber: (n) => set({ tableNumber: n }),
+      // Set nomor meja (untuk dineIn).
+      setTableNumber: (tableNumber) => {
+        set({ tableNumber })
+      },
 
-      clearCart: () => set({ items: [], orderType: 'dineIn', tableNumber: null }),
+      // Kosongkan keranjang TOTAL: item + tipe order + meja balik ke awal.
+      clearCart: () => {
+        set({ items: [], orderType: 'dineIn', tableNumber: null })
+      },
 
-      clearItems: () => set({ items: [] }),
+      // Kosongkan item-nya saja; tipe order + meja DIPERTAHANKAN.
+      clearItems: () => {
+        set({ items: [] })
+      },
     }),
+
+    // Setelan persist (penyimpanan ke browser).
     {
-      name: 'pos-cart-v2',
+      name: 'pos-cart-v2', // nama "laci" penyimpanan di localStorage
+      // partialize = pilih BAGIAN yang di-save. Cukup datanya; fungsi tidak perlu disimpan.
       partialize: (state) => ({
         items: state.items,
         orderType: state.orderType,
@@ -188,10 +265,12 @@ export const useCartStore = create<CartState>()(
 // hydration persist bisa override function dengan value lama)
 // ============================================================
 
+// Total harga semua item di keranjang.
 export function cartSubtotal(items: CartItem[]): number {
-  return items.reduce((s, it) => s + it.subtotal, 0)
+  return items.reduce((total, item) => total + item.subtotal, 0)
 }
 
+// Total banyaknya item (jumlah semua qty) di keranjang.
 export function cartItemCount(items: CartItem[]): number {
-  return items.reduce((s, it) => s + it.qty, 0)
+  return items.reduce((total, item) => total + item.qty, 0)
 }

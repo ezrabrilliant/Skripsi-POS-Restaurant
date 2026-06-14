@@ -31,18 +31,18 @@ export default function MenuPage() {
       : explicitTab === 'jual'
         ? 'jual'
         : focusMenuId != null
-          ? menus.find((m) => m.id === focusMenuId)?.posVisible === false
+          ? menus.find((menu) => menu.id === focusMenuId)?.posVisible === false
             ? 'varian'
             : 'jual'
           : 'jual'
 
-  const setTab = (t: 'jual' | 'varian') =>
+  const setTab = (tab: 'jual' | 'varian') =>
     setParams(
-      (prev) => {
-        const n = new URLSearchParams(prev)
-        n.set('tab', t)
-        n.delete('focusMenuId')
-        return n
+      (previousParams) => {
+        const nextParams = new URLSearchParams(previousParams)
+        nextParams.set('tab', tab)
+        nextParams.delete('focusMenuId')
+        return nextParams
       },
       { replace: true },
     )
@@ -50,18 +50,18 @@ export default function MenuPage() {
   const clearFocus = useCallback(
     () =>
       setParams(
-        (prev) => {
-          const n = new URLSearchParams(prev)
-          n.delete('focusMenuId')
-          return n
+        (previousParams) => {
+          const nextParams = new URLSearchParams(previousParams)
+          nextParams.delete('focusMenuId')
+          return nextParams
         },
         { replace: true },
       ),
     [setParams],
   )
 
-  const menuJualCount = useMemo(() => menus.filter((m) => m.posVisible).length, [menus])
-  const varianCount = useMemo(() => menus.filter((m) => !m.posVisible).length, [menus])
+  const menuJualCount = useMemo(() => menus.filter((menu) => menu.posVisible).length, [menus])
+  const varianCount = useMemo(() => menus.filter((menu) => !menu.posVisible).length, [menus])
 
   return (
     <div className="h-full flex flex-col">
@@ -70,7 +70,7 @@ export default function MenuPage() {
         subtitle={`${menuJualCount} menu jual · ${varianCount} varian SKU`}
         tabs={{
           value: resolvedTab,
-          onValueChange: (v) => setTab(v as 'jual' | 'varian'),
+          onValueChange: (value) => setTab(value as 'jual' | 'varian'),
           items: [
             { value: 'jual', label: 'Menu Jual' },
             { value: 'varian', label: 'Varian SKU' },

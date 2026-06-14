@@ -78,8 +78,8 @@ export default function RingkasanTab({
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-28" />
+          {[0, 1, 2, 3].map((index) => (
+            <Skeleton key={index} className="h-28" />
           ))}
         </div>
         {!preview && <Skeleton className="h-64" />}
@@ -112,7 +112,7 @@ export default function RingkasanTab({
     const now = new Date()
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
     const monthlyBill = monthReport?.expense.billTotal ?? 0
-    const estBills = (monthlyBill / daysInMonth) * windowDays
+    const estimatedBills = (monthlyBill / daysInMonth) * windowDays
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -124,7 +124,7 @@ export default function RingkasanTab({
           <NetProfitPanel
             label={`${windowDays} hari terakhir`}
             grossProfit={report.profit}
-            billAmount={estBills}
+            billAmount={estimatedBills}
             revenue={report.revenue.total}
             billLabel={`− Tagihan (alokasi ${windowDays} hari)`}
             estimate
@@ -182,12 +182,12 @@ export default function RingkasanTab({
                   <ChartTooltip
                     cursor={{ fill: '#f4f4f3' }}
                     contentStyle={{ borderRadius: '8px', border: '1px solid #d1d8d3', fontSize: '12px' }}
-                    formatter={(v) => formatCurrency(Number(v) || 0)}
+                    formatter={(value) => formatCurrency(Number(value) || 0)}
                     labelStyle={{ color: '#1a201c', fontWeight: 600 }}
                   />
                   <Bar dataKey="amount" radius={[0, 6, 6, 0]} barSize={22}>
-                    {chartData.map((d) => (
-                      <Cell key={d.key} fill={d.color || '#5a655e'} />
+                    {chartData.map((entry) => (
+                      <Cell key={entry.key} fill={entry.color || '#5a655e'} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -203,16 +203,16 @@ export default function RingkasanTab({
             <EmptyState title="Belum ada transaksi EDC / transfer" compact />
           ) : (
             <ul className="divide-y divide-neutral-100">
-              {report.revenue.bankBreakdown.map((b, i) => (
-                <li key={`${b.method}-${b.bank}-${i}`} className="flex items-center justify-between py-2">
+              {report.revenue.bankBreakdown.map((bank, index) => (
+                <li key={`${bank.method}-${bank.bank}-${index}`} className="flex items-center justify-between py-2">
                   <span className="text-body-sm text-neutral-700 inline-flex items-center gap-2">
                     <Badge tone="info" variant="soft" size="sm">
-                      {b.method.toUpperCase()}
+                      {bank.method.toUpperCase()}
                     </Badge>
-                    <span className="text-neutral-900 font-medium">{b.bank}</span>
+                    <span className="text-neutral-900 font-medium">{bank.bank}</span>
                   </span>
                   <span className="text-body-sm font-semibold text-neutral-900 tabular-nums">
-                    {formatCurrency(b.total)}
+                    {formatCurrency(bank.total)}
                   </span>
                 </li>
               ))}
@@ -371,14 +371,14 @@ function QuickLinks() {
     <div className="bg-white rounded-xl p-4 sm:p-5 border border-neutral-200/60">
       <h3 className="text-title font-semibold text-neutral-900 mb-3">Akses Cepat</h3>
       <div className="grid grid-cols-2 gap-2">
-        {links.map((l) => (
+        {links.map((link) => (
           <Link
-            key={l.to}
-            to={l.to}
+            key={link.to}
+            to={link.to}
             className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-body-sm text-neutral-800 hover:bg-neutral-50 active:bg-neutral-100 transition-colors min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
           >
-            <l.icon className="w-4 h-4 text-neutral-500 shrink-0" />
-            <span className="truncate">{l.label}</span>
+            <link.icon className="w-4 h-4 text-neutral-500 shrink-0" />
+            <span className="truncate">{link.label}</span>
           </Link>
         ))}
       </div>
@@ -413,7 +413,7 @@ function ShiftPanel({
     )
   }
   const isOverlap = shifts.length > 1
-  const overdueShift = shifts.find((s) => s.isOverdue) ?? null
+  const overdueShift = shifts.find((shift) => shift.isOverdue) ?? null
   const needsClose = !!overdueShift || isOverlap
 
   return (
@@ -439,13 +439,13 @@ function ShiftPanel({
         </h3>
       </div>
       <ul className="text-body-sm space-y-1 text-neutral-700">
-        {shifts.map((s) => (
-          <li key={s.id} className="flex flex-wrap gap-x-2">
-            <span className="font-medium text-neutral-900">{s.cashierName ?? '-'}</span>
+        {shifts.map((shift) => (
+          <li key={shift.id} className="flex flex-wrap gap-x-2">
+            <span className="font-medium text-neutral-900">{shift.cashierName ?? '-'}</span>
             <span className="text-neutral-500">·</span>
-            <span>{s.type === 'pagi' ? 'Pagi' : s.type === 'malam' ? 'Malam' : '-'}</span>
+            <span>{shift.type === 'pagi' ? 'Pagi' : shift.type === 'malam' ? 'Malam' : '-'}</span>
             <span className="text-neutral-500">·</span>
-            <span>modal awal {formatCurrency(s.openingCash)}</span>
+            <span>modal awal {formatCurrency(shift.openingCash)}</span>
           </li>
         ))}
       </ul>

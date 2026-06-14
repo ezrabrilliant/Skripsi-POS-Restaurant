@@ -22,19 +22,21 @@ import {
 import { formatCurrency } from '@/lib/utils'
 import { Skeleton, EmptyState } from '@/design-system/primitives'
 
-function trendLabel(bucket: string, gran: TrendGranularity): string {
-  if (gran === 'hour') return `${bucket}:00`
-  if (gran === 'month') {
-    const [y, m] = bucket.split('-').map(Number)
-    return new Intl.DateTimeFormat('id-ID', { month: 'short', year: 'numeric' }).format(new Date(y!, m! - 1, 1))
+function trendLabel(bucket: string, granularity: TrendGranularity): string {
+  if (granularity === 'hour') {
+    return `${bucket}:00`
+  }
+  if (granularity === 'month') {
+    const [year, month] = bucket.split('-').map(Number)
+    return new Intl.DateTimeFormat('id-ID', { month: 'short', year: 'numeric' }).format(new Date(year!, month! - 1, 1))
   }
   return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(new Date(`${bucket}T00:00:00`))
 }
 
 const axisTick = { fontSize: 11, fill: '#5a655e' }
 const tooltipStyle = { borderRadius: '8px', border: '1px solid #d1d8d3', fontSize: '12px' }
-const compactRupiah = (v: number) =>
-  v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}jt` : v >= 1000 ? `${Math.round(v / 1000)}rb` : String(v)
+const compactRupiah = (value: number) =>
+  value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}jt` : value >= 1000 ? `${Math.round(value / 1000)}rb` : String(value)
 
 export default function TrendTab({
   period,
@@ -58,15 +60,15 @@ export default function TrendTab({
     )
   }
 
-  const gran = data?.granularity ?? 'day'
-  const trendData = (data?.revenueTrend ?? []).map((b) => ({
-    label: trendLabel(b.bucket, gran),
-    omzet: b.revenue,
-    tx: b.txCount,
+  const granularity = data?.granularity ?? 'day'
+  const trendData = (data?.revenueTrend ?? []).map((point) => ({
+    label: trendLabel(point.bucket, granularity),
+    omzet: point.revenue,
+    tx: point.txCount,
   }))
-  const peakData = (data?.peakHours ?? []).map((h) => ({ label: `${h.hour}:00`, omzet: h.revenue, tx: h.txCount }))
+  const peakData = (data?.peakHours ?? []).map((peak) => ({ label: `${peak.hour}:00`, omzet: peak.revenue, tx: peak.txCount }))
   // Jam Ramai disembunyikan saat granularity='hour' (redundan) atau di preview beranda.
-  const showPeak = gran !== 'hour' && !preview
+  const showPeak = granularity !== 'hour' && !preview
 
   return (
     <div className="space-y-4">
@@ -77,7 +79,7 @@ export default function TrendTab({
           {headerAction}
         </div>
         <p className="text-caption text-neutral-500 mb-3">
-          Per {gran === 'hour' ? 'jam' : gran === 'month' ? 'bulan' : 'hari'}
+          Per {granularity === 'hour' ? 'jam' : granularity === 'month' ? 'bulan' : 'hari'}
         </p>
         {isLoading ? (
           <Skeleton className={preview ? 'h-48' : 'h-64'} />
@@ -99,7 +101,7 @@ export default function TrendTab({
                 <ChartTooltip
                   contentStyle={tooltipStyle}
                   labelStyle={{ color: '#1a201c', fontWeight: 600 }}
-                  formatter={(v) => [formatCurrency(Number(v) || 0), 'Omzet']}
+                  formatter={(value) => [formatCurrency(Number(value) || 0), 'Omzet']}
                 />
                 <Area type="monotone" dataKey="omzet" stroke="#2f7d5b" strokeWidth={2} fill="url(#trendFill)" />
               </AreaChart>
@@ -128,7 +130,7 @@ export default function TrendTab({
                     cursor={{ fill: '#f4f4f3' }}
                     contentStyle={tooltipStyle}
                     labelStyle={{ color: '#1a201c', fontWeight: 600 }}
-                    formatter={(v) => [formatCurrency(Number(v) || 0), 'Omzet']}
+                    formatter={(value) => [formatCurrency(Number(value) || 0), 'Omzet']}
                   />
                   <Bar dataKey="omzet" fill="#c2761b" radius={[4, 4, 0, 0]} />
                 </BarChart>

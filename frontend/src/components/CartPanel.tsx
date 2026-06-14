@@ -28,6 +28,7 @@ import { formatCurrency, cn } from '@/lib/utils'
 import { Button, IconButton, Tabs, Badge, EmptyState, Input } from '@/design-system/primitives'
 import ActiveOrdersView from './ActiveOrdersView'
 import ActiveTakeawaysView from './ActiveTakeawaysView'
+import { useStock } from '@/hooks/useStock'
 
 const TABLE_COUNT = 9 // sesuai backend env TABLE_COUNT
 
@@ -39,11 +40,6 @@ interface Props {
   /// Input mode submit + langsung pay (kasir/owner di empty table atau takeaway).
   onSubmitAndPay: () => void
   isSubmitting?: boolean
-  // REV 2.4 props baru
-  /// True kalau:
-  ///   - dineIn + tableNumber selected + activeOrders.length > 0 + !inputMode, ATAU
-  ///   - takeaway + openTakeaways.length > 0 + !inputMode
-  /// Render ActiveOrdersView (dineIn) atau ActiveTakeawaysView (takeaway) + footer adaptif.
   viewMode?: boolean
   /// Active orders untuk meja terpilih (dineIn). Tidak dipakai untuk takeaway.
   activeOrders?: Transaction[]
@@ -56,19 +52,19 @@ interface Props {
   /// View mode dineIn "Bayar Semua" handler (orchestrate merge + pay di POSPage).
   onPayTable?: () => void
   /// View mode takeaway per-Tx pay handler (no merge, single Tx pay).
-  onPayTakeaway?: (tx: Transaction) => void
+  onPayTakeaway?: (transaction: Transaction) => void
   /// REV 2.5: per-Pesanan pay handler untuk dineIn view mode. Customer pilih
   /// bayar 1 Pesanan saja (tidak ikut Pesanan lain di meja yang sama). Backend
   /// logic identik dengan onPayTakeaway (single Tx pay tanpa merge).
-  onPayOrder?: (tx: Transaction) => void
+  onPayOrder?: (transaction: Transaction) => void
   /// REV 2.4: hapus item dari Tx open (dineIn atau takeaway). Parent handle confirm + mutation.
-  onDeleteItem?: (txId: number, itemId: number, itemLabel: string) => void
+  onDeleteItem?: (transactionId: number, itemId: number, itemLabel: string) => void
   /// REV 2.4: update qty item dari Tx open.
-  onUpdateItemQty?: (txId: number, itemId: number, newQty: number) => void
+  onUpdateItemQty?: (transactionId: number, itemId: number, newQty: number) => void
   /// REV 2.4: update notes item dari Tx open.
-  onUpdateItemNotes?: (txId: number, itemId: number, newNotes: string) => void
+  onUpdateItemNotes?: (transactionId: number, itemId: number, newNotes: string) => void
   /// REV 2.14: ubah varian/paket item Pesanan terbuka (diteruskan ke ActiveOrdersView).
-  onEditVariant?: (txId: number, itemId: number) => void
+  onEditVariant?: (transactionId: number, itemId: number) => void
   /// Disable mutate buttons selama mutation berjalan.
   isDeleting?: boolean
   isUpdatingItem?: boolean
@@ -109,32 +105,30 @@ export default function CartPanel({
     updateNotes,
   } = useCartStore()
   const { user } = useAuthStore()
+  // Akses stok terpusat: cap tombol "+" pakai stock.isAtStockLimit (sudah hitung cart).
+  const stock = useStock()
 
-  // Permission: kasir/owner boleh akses Bayar; waiter cuma input.
   const canProcessPayment = user?.role === 'owner' || user?.role === 'cashier'
 
-  // Subtotal: view mode dine-in pakai aggregate dari activeOrders; view mode takeaway
-  // TIDAK ada footer subtotal (Bayar per-Tx, total per-Tx ada di card masing-masing);
-  // input mode pakai cartSubtotal dari store.
   const aggregateSubtotal = activeOrders.reduce(
-    (s, o) => s + o.items.reduce((is, it) => is + it.subtotal, 0),
+    (sum, order) => sum + order.items.reduce((itemSum, item) => itemSum + item.subtotal, 0),
     0,
   )
   const takeawaysGrandTotal = openTakeaways.reduce(
-    (s, t) => s + t.items.reduce((is, it) => is + it.subtotal, 0),
+    (sum, takeaway) => sum + takeaway.items.reduce((itemSum, item) => itemSum + item.subtotal, 0),
     0,
   )
-  const cartSub = cartSubtotal(items)
+  const cartSubtotalValue = cartSubtotal(items)
   const isTakeawayViewMode = viewMode && orderType === 'takeaway'
   const isDineInViewMode = viewMode && orderType === 'dineIn'
   const displayedSubtotal = isDineInViewMode
     ? aggregateSubtotal
     : isTakeawayViewMode
       ? takeawaysGrandTotal
-      : cartSub
+      : cartSubtotalValue
 
-  const itemCount = items.reduce((s, it) => s + it.qty, 0)
-  const totalActiveItems = activeOrders.reduce((s, o) => s + o.items.length, 0)
+  const itemCount = items.reduce((sum, item) => sum + item.qty, 0)
+  const totalActiveItems = activeOrders.reduce((sum, order) => sum + order.items.length, 0)
   const isEmpty = items.length === 0
 
   // Input mode submit logic - sama untuk addPesanan dan inputNew (waiter)
@@ -171,7 +165,7 @@ export default function CartPanel({
         {/* Order type tabs */}
         <Tabs
           value={orderType}
-          onValueChange={(v) => setOrderType(v as OrderType)}
+          onValueChange={(value) => setOrderType(value as OrderType)}
           items={[
             { value: 'dineIn', label: ORDER_TYPE_LABELS.dineIn },
             { value: 'takeaway', label: ORDER_TYPE_LABELS.takeaway },
@@ -184,15 +178,15 @@ export default function CartPanel({
           <div className="mt-3">
             <p className="text-label text-neutral-600 mb-1.5">Pilih meja</p>
             <div className="grid grid-cols-5 gap-2">
-              {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => {
-                const selected = tableNumber === n
-                const occupied = occupiedTables?.has(n) ?? false
+              {Array.from({ length: TABLE_COUNT }, (_, index) => index + 1).map((candidateTable) => {
+                const selected = tableNumber === candidateTable
+                const occupied = occupiedTables?.has(candidateTable) ?? false
                 return (
                   <button
-                    key={n}
-                    onClick={() => setTableNumber(n)}
+                    key={candidateTable}
+                    onClick={() => setTableNumber(candidateTable)}
                     aria-pressed={selected}
-                    aria-label={occupied ? `Meja ${n} (terisi)` : `Meja ${n}`}
+                    aria-label={occupied ? `Meja ${candidateTable} (terisi)` : `Meja ${candidateTable}`}
                     className={cn(
                       'relative h-12 md:h-14 rounded-lg font-semibold text-body tabular-nums transition-colors',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40',
@@ -203,7 +197,7 @@ export default function CartPanel({
                           : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 active:bg-neutral-300',
                     )}
                   >
-                    {n}
+                    {candidateTable}
                     {occupied && !selected && (
                       <span
                         className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-warning-500"
@@ -268,16 +262,26 @@ export default function CartPanel({
             compact
           />
         ) : (
-          items.map((it) => (
-            <CartItemRow
-              key={it.id}
-              item={it}
-              onIncrement={() => updateQty(it.id, it.qty + 1)}
-              onDecrement={() => updateQty(it.id, it.qty - 1)}
-              onRemove={() => removeItem(it.id)}
-              onUpdateNotes={(notes) => updateNotes(it.id, notes)}
-            />
-          ))
+          items.map((item) => {
+            // Cap "+": matiin kalau nambah 1 unit lagi nembus stok target mana pun.
+            const atStockLimit = stock.isAtStockLimit(item.stockUsage)
+            // Bagian (SKU) dari item ini yang stoknya keburu habis (dipesan > stok
+            // ada) -> baris ditandai merah biar user hapus manual.
+            const shortage = stock.shortageNames(item.stockUsage)
+
+            return (
+              <CartItemRow
+                key={item.id}
+                item={item}
+                onIncrement={() => updateQty(item.id, item.qty + 1)}
+                onDecrement={() => updateQty(item.id, item.qty - 1)}
+                onRemove={() => removeItem(item.id)}
+                onUpdateNotes={(notes) => updateNotes(item.id, notes)}
+                disableIncrement={atStockLimit}
+                shortageNames={shortage}
+              />
+            )
+          })
         )}
       </div>
 
@@ -425,21 +429,40 @@ function CartItemRow({
   onDecrement,
   onRemove,
   onUpdateNotes,
+  disableIncrement,
+  limitHint,
+  shortageNames = [],
 }: {
   item: CartItem
   onIncrement: () => void
   onDecrement: () => void
   onRemove: () => void
   onUpdateNotes: (notes: string) => void
+  /// boolean buat set disable/tidak nya button
+  disableIncrement?: boolean
+  /// Teks kecil di sebelah kontrol qty saat di batas stok (mis. "Stok maks 3").
+  limitHint?: string
+  /// Nama SKU di item ini yang stoknya keburu habis (dipesan > stok ada).
+  /// Kalau ada isinya, baris ditandai merah.
+  shortageNames?: string[]
 }) {
   const [editingNotes, setEditingNotes] = useState(false)
   // REV 2.10: pilihan paket (legacy subOptionsSelected) + paketChoices baru, gabung jadi chips.
   const paketChoiceChips = item.paketChoices
-    ? Object.entries(item.paketChoices).map(([slot, c]) => `${slot}: ${c.chosenLabel}`)
+    ? Object.entries(item.paketChoices).map(([slot, choice]) => `${slot}: ${choice.chosenLabel}`)
     : []
+  // Ada bagian item ini yang stoknya keburu habis? -> tandai baris merah.
+  const hasShortage = shortageNames.length > 0
 
   return (
-    <div className="bg-neutral-50/80 border border-neutral-200/50 rounded-lg p-3">
+    <div
+      className={cn(
+        'rounded-lg p-3 border',
+        hasShortage
+          ? 'bg-danger-50 border-danger-300'
+          : 'bg-neutral-50/80 border-neutral-200/50',
+      )}
+    >
       <div className="flex items-start gap-2">
         <div className="flex-1 min-w-0">
           <p className="text-body-sm font-medium text-neutral-900 line-clamp-2">{item.menuName}</p>
@@ -456,9 +479,9 @@ function CartItemRow({
             (item.preferences && item.preferences.length > 0)) && (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {item.subOptionsSelected &&
-                Object.entries(item.subOptionsSelected).map(([k, v]) => (
-                  <Badge key={`so-${k}`} tone="primary" variant="soft" size="sm">
-                    {v}
+                Object.entries(item.subOptionsSelected).map(([optionLabel, optionValue]) => (
+                  <Badge key={`so-${optionLabel}`} tone="primary" variant="soft" size="sm">
+                    {optionValue}
                   </Badge>
                 ))}
               {paketChoiceChips.map((chip) => (
@@ -466,9 +489,9 @@ function CartItemRow({
                   {chip}
                 </Badge>
               ))}
-              {item.preferences?.map((p) => (
-                <Badge key={`pref-${p.groupLabel}`} tone="info" variant="soft" size="sm">
-                  {p.groupLabel}: {p.chosenLabel}
+              {item.preferences?.map((preference) => (
+                <Badge key={`pref-${preference.groupLabel}`} tone="info" variant="soft" size="sm">
+                  {preference.groupLabel}: {preference.chosenLabel}
                 </Badge>
               ))}
             </div>
@@ -480,16 +503,18 @@ function CartItemRow({
             <Input
               autoFocus
               defaultValue={item.notes ?? ''}
-              onBlur={(e) => {
-                onUpdateNotes(e.target.value)
+              onBlur={(event) => {
+                onUpdateNotes(event.target.value)
                 setEditingNotes(false)
               }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  onUpdateNotes((e.target as HTMLInputElement).value)
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  onUpdateNotes((event.target as HTMLInputElement).value)
                   setEditingNotes(false)
                 }
-                if (e.key === 'Escape') setEditingNotes(false)
+                if (event.key === 'Escape') {
+                  setEditingNotes(false)
+                }
               }}
               placeholder="Catatan (mis. kurang manis, pedas level 2)"
               containerClassName="mt-2"
@@ -508,6 +533,11 @@ function CartItemRow({
           {formatCurrency(item.subtotal)}
         </p>
       </div>
+      {hasShortage && (
+        <p className="text-caption text-danger-700 font-medium mt-2">
+          ⚠ Stok habis: {shortageNames.join(', ')}.
+        </p>
+      )}
       <div className="flex items-center justify-between mt-2.5">
         <div className="flex items-center gap-1">
           <IconButton
@@ -521,13 +551,18 @@ function CartItemRow({
           <span className="min-w-[2.25rem] text-center text-body font-semibold tabular-nums">
             {item.qty}
           </span>
+
           <IconButton
             label="Tambah"
             icon={<Plus />}
             variant="outline"
             size="sm"
             onClick={onIncrement}
+            disabled={disableIncrement}
           />
+          {limitHint && (
+            <span className="text-caption text-warning-600 ml-2">{limitHint}</span>
+          )}
         </div>
         <IconButton
           label="Hapus item"

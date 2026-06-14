@@ -29,43 +29,43 @@ export interface OpenShiftDialogProps {
 
 export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] }: OpenShiftDialogProps) {
   const toast = useToast()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
 
   // Settings (jendela jam shift) + shift hari ini untuk cek pagiOpenedToday.
-  const settingsQ = useQuery({ queryKey: ['settings'], queryFn: settingsService.get, refetchOnMount: 'always' })
+  const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: settingsService.get, refetchOnMount: 'always' })
   const today = new Date().toISOString().slice(0, 10)
-  const todayShiftsQ = useQuery({
+  const todayShiftsQuery = useQuery({
     queryKey: ['shifts', 'byDate', today],
     queryFn: () => shiftService.listShifts({ date: today }),
     refetchOnMount: 'always',
   })
 
-  const settings = settingsQ.data
+  const settings = settingsQuery.data
   const hasOpenShift = activeShifts.length > 0
-  const pagiOpenedToday = (todayShiftsQ.data ?? []).some((s) => s.type === 'pagi')
+  const pagiOpenedToday = (todayShiftsQuery.data ?? []).some((shift) => shift.type === 'pagi')
 
   // Modal hari itu = modal shift TERAKHIR yang dibuka (single value, bukan dijumlah).
   // Dipakai untuk pre-fill: buka pertama field kosong; buka ulang/serah-terima ter-isi
   // angka modal berjalan supaya tinggal konfirmasi (atau diedit kalau perlu koreksi).
-  const todayShifts = todayShiftsQ.data ?? []
+  const todayShifts = todayShiftsQuery.data ?? []
   const hasShiftToday = todayShifts.length > 0
   const todayModal = hasShiftToday
-    ? [...todayShifts].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]!.openingCash
+    ? [...todayShifts].sort((shiftA, shiftB) => shiftB.createdAt.localeCompare(shiftA.createdAt))[0]!.openingCash
     : 0
 
   // Advisory openable; fail-closed (false) ketika settings belum termuat.
-  const openable = (t: ShiftType) =>
-    settings ? canOpenClient({ type: t, settings, hasOpenShift, pagiOpenedToday }) : false
+  const openable = (shiftType: ShiftType) =>
+    settings ? canOpenClient({ type: shiftType, settings, hasOpenShift, pagiOpenedToday }) : false
   // Untuk alur serah-terima shift berjalan akan ditutup dulu → evaluasi hasOpenShift:false.
-  const openableForHandover = (t: ShiftType) =>
-    settings ? canOpenClient({ type: t, settings, hasOpenShift: false, pagiOpenedToday }) : false
+  const openableForHandover = (shiftType: ShiftType) =>
+    settings ? canOpenClient({ type: shiftType, settings, hasOpenShift: false, pagiOpenedToday }) : false
 
   const pagiOk = openable('pagi')
   const malamOk = openable('malam')
   const anyOpenable = pagiOk || malamOk
 
   // Pemilih tipe untuk dipakai UI: alur normal pakai openable, alur handover pakai openableForHandover.
-  const typeSelectable = (t: ShiftType) => (hasOpenShift ? openableForHandover(t) : openable(t))
+  const typeSelectable = (shiftType: ShiftType) => (hasOpenShift ? openableForHandover(shiftType) : openable(shiftType))
 
   const [type, setType] = useState<ShiftType>('pagi')
   const [openingCash, setOpeningCash] = useState('')
@@ -97,32 +97,34 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
     mutationFn: (payload: OpenShiftPayload) => shiftService.openShift(payload),
     onSuccess: () => {
       toast.success('Shift berhasil dibuka')
-      qc.invalidateQueries({ queryKey: ['shifts', 'active'] })
-      qc.invalidateQueries({ queryKey: ['cashierDashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['shifts', 'active'] })
+      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
       onSuccess()
     },
-    onError: (err: Error) => toast.error(err.message || 'Gagal membuka shift'),
+    onError: (error: Error) => toast.error(error.message || 'Gagal membuka shift'),
   })
 
   const handoverMutation = useMutation({
     mutationFn: async (payload: { type: ShiftType; openingCash: number }) => {
-      const open = activeShifts[0]
-      if (open) await shiftService.closeShift(open.id, 'handover')
+      const activeShift = activeShifts[0]
+      if (activeShift) {
+        await shiftService.closeShift(activeShift.id, 'handover')
+      }
       return shiftService.openShift(payload)
     },
     onSuccess: () => {
       toast.success('Serah-terima berhasil')
-      qc.invalidateQueries({ queryKey: ['shifts', 'active'] })
-      qc.invalidateQueries({ queryKey: ['cashierDashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['shifts', 'active'] })
+      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
       onSuccess()
     },
-    onError: (e: Error) => toast.error(e.message || 'Gagal serah-terima shift'),
+    onError: (error: Error) => toast.error(error.message || 'Gagal serah-terima shift'),
   })
 
   const busy = openMutation.isPending || handoverMutation.isPending
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
     if (!openingCashValid) {
       toast.error('Modal awal tidak valid')
       return
@@ -143,16 +145,22 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
   }
 
   // Caption alasan tombol tipe disabled.
-  const disabledReason = (t: ShiftType): string | undefined => {
-    if (typeSelectable(t)) return undefined
-    if (!settings) return 'memuat…'
+  const disabledReason = (shiftType: ShiftType): string | undefined => {
+    if (typeSelectable(shiftType)) {
+      return undefined
+    }
+    if (!settings) {
+      return 'memuat…'
+    }
     // Alur handover: shift berjalan ditutup dulu, jadi alasan satu-satunya = di luar jam.
-    if (hasOpenShift) return 'di luar jam'
+    if (hasOpenShift) {
+      return 'di luar jam'
+    }
     return 'di luar jam'
   }
 
   // Footer: alur normal = tombol Buka Kasir; alur handover = tombol serah-terima.
-  const footer = settingsQ.isLoading ? (
+  const footer = settingsQuery.isLoading ? (
     <Button variant="primary" size="md" fullWidth disabled>
       Memuat…
     </Button>
@@ -185,7 +193,7 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(isOpen) => !isOpen && onClose()}
       title={hasOpenShift ? 'Serah-terima Kasir' : 'Buka Kasir'}
       description={
         hasOpenShift
@@ -197,7 +205,7 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
       footer={footer}
     >
       <form id="open-shift-form" onSubmit={handleSubmit} className="space-y-4">
-        {settingsQ.isLoading ? (
+        {settingsQuery.isLoading ? (
           <div className="space-y-3" aria-busy>
             <div className="h-4 w-24 rounded bg-neutral-100" />
             <div className="grid grid-cols-2 gap-2">
@@ -211,16 +219,16 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
             <div>
               <p className="text-label text-neutral-700 mb-2">Tipe Shift</p>
               <div className="grid grid-cols-2 gap-2">
-                {(['pagi', 'malam'] as const).map((t) => {
-                  const Icon = t === 'pagi' ? Sun : Moon
-                  const active = type === t
-                  const selectable = typeSelectable(t)
-                  const reason = disabledReason(t)
+                {(['pagi', 'malam'] as const).map((shiftType) => {
+                  const Icon = shiftType === 'pagi' ? Sun : Moon
+                  const active = type === shiftType
+                  const selectable = typeSelectable(shiftType)
+                  const reason = disabledReason(shiftType)
                   return (
                     <button
-                      key={t}
+                      key={shiftType}
                       type="button"
-                      onClick={() => selectable && setType(t)}
+                      onClick={() => selectable && setType(shiftType)}
                       disabled={!selectable}
                       title={reason}
                       aria-pressed={active}
@@ -237,7 +245,7 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
                     >
                       <div className="flex items-center gap-2">
                         <Icon className="w-4 h-4" />
-                        {t === 'pagi' ? 'Pagi' : 'Malam'}
+                        {shiftType === 'pagi' ? 'Pagi' : 'Malam'}
                       </div>
                       {reason && (
                         <span className="text-caption text-neutral-500 truncate max-w-full">{reason}</span>
@@ -259,7 +267,7 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
               type="number"
               inputMode="numeric"
               value={openingCash}
-              onChange={(e) => setOpeningCash(e.target.value)}
+              onChange={(event) => setOpeningCash(event.target.value)}
               min={0}
               step={1000}
               placeholder="125000"

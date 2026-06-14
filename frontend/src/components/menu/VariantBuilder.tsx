@@ -95,14 +95,14 @@ export const emptyVariantBuilderValue: VariantBuilderValue = {
 export function variantSignature(optionLabels: Record<string, string>): string {
   return Object.keys(optionLabels)
     .sort()
-    .map((g) => `${g}=${optionLabels[g]}`)
+    .map((groupName) => `${groupName}=${optionLabels[groupName]}`)
     .join('||')
 }
 
 /** Cartesian product dari array of arrays. */
 function cartesian(lists: string[][]): string[][] {
   return lists.reduce<string[][]>(
-    (acc, list) => acc.flatMap((prefix) => list.map((item) => [...prefix, item])),
+    (accumulator, list) => accumulator.flatMap((prefix) => list.map((item) => [...prefix, item])),
     [[]],
   )
 }
@@ -127,21 +127,25 @@ export function computeVariantRows(
   basePrice: number,
 ): ComputedVariantRow[] {
   const variantGroups = value.groups.filter(
-    (g) => g.affectsVariant && g.name.trim() && g.optionLabels.some((o) => o.trim()),
+    (group) => group.affectsVariant && group.name.trim() && group.optionLabels.some((label) => label.trim()),
   )
-  if (variantGroups.length === 0) return []
+  if (variantGroups.length === 0) {
+    return []
+  }
 
-  const groupNames = variantGroups.map((g) => g.name.trim())
-  const optionLists = variantGroups.map((g) =>
-    g.optionLabels.map((o) => o.trim()).filter(Boolean),
+  const groupNames = variantGroups.map((group) => group.name.trim())
+  const optionLists = variantGroups.map((group) =>
+    group.optionLabels.map((label) => label.trim()).filter(Boolean),
   )
-  if (optionLists.some((l) => l.length === 0)) return []
+  if (optionLists.some((list) => list.length === 0)) {
+    return []
+  }
 
   const combos = cartesian(optionLists)
   return combos.map((combo) => {
     const optionLabels: Record<string, string> = {}
-    groupNames.forEach((g, i) => {
-      optionLabels[g] = combo[i]
+    groupNames.forEach((groupName, index) => {
+      optionLabels[groupName] = combo[index]
     })
     const signature = variantSignature(optionLabels)
     const override = value.overrides[signature]
@@ -162,15 +166,15 @@ export function buildOptionGroupsPayload(
   value: VariantBuilderValue,
 ): OptionGroupUpsertPayload[] {
   return value.groups
-    .filter((g) => g.name.trim() && g.optionLabels.some((o) => o.trim()))
-    .map((g, gi) => ({
-      name: g.name.trim(),
-      affectsVariant: g.affectsVariant,
-      displayOrder: gi,
-      options: g.optionLabels
-        .map((o) => o.trim())
+    .filter((group) => group.name.trim() && group.optionLabels.some((label) => label.trim()))
+    .map((group, groupIndex) => ({
+      name: group.name.trim(),
+      affectsVariant: group.affectsVariant,
+      displayOrder: groupIndex,
+      options: group.optionLabels
+        .map((label) => label.trim())
         .filter(Boolean)
-        .map((label, oi) => ({ label, displayOrder: oi })),
+        .map((label, optionIndex) => ({ label, displayOrder: optionIndex })),
     }))
 }
 
@@ -179,14 +183,14 @@ export function buildVariantsPayload(
   value: VariantBuilderValue,
   basePrice: number,
 ): MenuVariantUpsertPayload[] {
-  return computeVariantRows(value, basePrice).map((row, idx) => ({
+  return computeVariantRows(value, basePrice).map((row, index) => ({
     optionLabels: row.optionLabels,
     label: row.label,
     price: row.price,
     stockTargetMenuId: row.stockTargetMenuId,
     costSourceMenuId: row.costSourceMenuId,
     isActive: row.isActive,
-    displayOrder: idx,
+    displayOrder: index,
   }))
 }
 
@@ -194,37 +198,39 @@ export function buildVariantsPayload(
 export function menuToVariantBuilderState(menu: Menu): VariantBuilderValue {
   const groups: VariantGroupState[] = (menu.optionGroups ?? [])
     .slice()
-    .sort((a, b) => a.displayOrder - b.displayOrder)
-    .map((g) => ({
-      name: g.name,
-      affectsVariant: g.affectsVariant,
-      optionLabels: g.options
+    .sort((groupA, groupB) => groupA.displayOrder - groupB.displayOrder)
+    .map((group) => ({
+      name: group.name,
+      affectsVariant: group.affectsVariant,
+      optionLabels: group.options
         .slice()
-        .sort((a, b) => a.displayOrder - b.displayOrder)
-        .map((o) => o.label),
+        .sort((optionA, optionB) => optionA.displayOrder - optionB.displayOrder)
+        .map((option) => option.label),
     }))
 
-  const variantGroups = (menu.optionGroups ?? []).filter((g) => g.affectsVariant)
+  const variantGroups = (menu.optionGroups ?? []).filter((group) => group.affectsVariant)
 
   // MenuVariant.optionIds = id MenuOption penyusun. Map: optionId -> { groupName, label }
   // supaya bisa rekonstruksi kombinasi { groupName -> label } per varian.
   const optionLookup = new Map<number, { groupName: string; label: string }>()
-  for (const g of variantGroups) {
-    for (const o of g.options) {
-      optionLookup.set(o.id, { groupName: g.name.trim(), label: o.label })
+  for (const group of variantGroups) {
+    for (const option of group.options) {
+      optionLookup.set(option.id, { groupName: group.name.trim(), label: option.label })
     }
   }
 
   const overrides: Record<string, VariantOverride> = {}
-  for (const v of menu.variants ?? []) {
+  for (const variant of menu.variants ?? []) {
     // Rekonstruksi map groupName -> label dari optionIds varian ini. Pakai
     // SELURUH entri yang ketemu (partial OK) - jangan drop varian kalau ada
     // grup yang hilang (data drift dari backfill). Key by variantSignature
     // (group-order-independent) supaya cocok dengan grid bila kombinasi masih ada.
     const optionLabels: Record<string, string> = {}
-    for (const oid of v.optionIds) {
-      const entry = optionLookup.get(oid)
-      if (entry) optionLabels[entry.groupName] = entry.label
+    for (const optionId of variant.optionIds) {
+      const entry = optionLookup.get(optionId)
+      if (entry) {
+        optionLabels[entry.groupName] = entry.label
+      }
     }
     // Fallback defensif: kalau optionIds tak ter-resolve sama sekali (mis. backend
     // belum kirim optionGroups beririsan), simpan tetap pakai label varian sebagai
@@ -232,12 +238,12 @@ export function menuToVariantBuilderState(menu: Menu): VariantBuilderValue {
     const signature =
       Object.keys(optionLabels).length > 0
         ? variantSignature(optionLabels)
-        : `__variant_${v.id}__${v.label}`
+        : `__variant_${variant.id}__${variant.label}`
     overrides[signature] = {
-      price: v.price,
-      stockTargetMenuId: v.stockTargetMenuId,
-      costSourceMenuId: v.costSourceMenuId ?? null,
-      isActive: v.isActive,
+      price: variant.price,
+      stockTargetMenuId: variant.stockTargetMenuId,
+      costSourceMenuId: variant.costSourceMenuId ?? null,
+      isActive: variant.isActive,
     }
   }
 
@@ -259,8 +265,8 @@ function OptionGroupEditor({
   onRemove: () => void
   index: number
 }) {
-  const updateOption = (idx: number, label: string) => {
-    const next = group.optionLabels.map((o, i) => (i === idx ? label : o))
+  const updateOption = (optionIndex: number, label: string) => {
+    const next = group.optionLabels.map((existingLabel, position) => (position === optionIndex ? label : existingLabel))
     onChange({ ...group, optionLabels: next })
   }
 
@@ -268,10 +274,10 @@ function OptionGroupEditor({
     onChange({ ...group, optionLabels: [...group.optionLabels, ''] })
   }
 
-  const removeOption = (idx: number) => {
+  const removeOption = (optionIndex: number) => {
     onChange({
       ...group,
-      optionLabels: group.optionLabels.filter((_, i) => i !== idx),
+      optionLabels: group.optionLabels.filter((_, position) => position !== optionIndex),
     })
   }
 
@@ -282,7 +288,7 @@ function OptionGroupEditor({
           label={`Grup ${index + 1}`}
           hideLabel
           value={group.name}
-          onChange={(e) => onChange({ ...group, name: e.target.value })}
+          onChange={(event) => onChange({ ...group, name: event.target.value })}
           placeholder="Nama grup (mis. Bagian Ayam, Cara Masak)"
           containerClassName="flex-1"
         />
@@ -333,21 +339,21 @@ function OptionGroupEditor({
       {/* Daftar opsi */}
       {group.optionLabels.length > 0 && (
         <ul className="flex flex-col gap-1.5">
-          {group.optionLabels.map((opt, idx) => (
-            <li key={idx} className="flex items-center gap-2">
+          {group.optionLabels.map((optionLabel, optionIndex) => (
+            <li key={optionIndex} className="flex items-center gap-2">
               <Input
-                label={`Opsi ${idx + 1}`}
+                label={`Opsi ${optionIndex + 1}`}
                 hideLabel
-                value={opt}
-                onChange={(e) => updateOption(idx, e.target.value)}
+                value={optionLabel}
+                onChange={(event) => updateOption(optionIndex, event.target.value)}
                 placeholder="Tulisan opsi (mis. Paha, Dada)"
                 containerClassName="flex-1 min-w-0"
               />
               <button
                 type="button"
-                onClick={() => removeOption(idx)}
+                onClick={() => removeOption(optionIndex)}
                 className="rounded-md p-2 text-danger-600 hover:bg-danger-50 shrink-0"
-                aria-label={`Hapus opsi ${idx + 1}`}
+                aria-label={`Hapus opsi ${optionIndex + 1}`}
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
@@ -391,21 +397,23 @@ export function VariantBuilder({
   })
 
   const skuMenus = useMemo(
-    () => allMenus.filter((m) => m.kind === 'simple' && m.name !== excludeMenuName),
+    () => allMenus.filter((menu) => menu.kind === 'simple' && menu.name !== excludeMenuName),
     [allMenus, excludeMenuName],
   )
   const skuById = useMemo(() => {
     const map = new Map<number, Menu>()
-    for (const m of skuMenus) map.set(m.id, m)
+    for (const menu of skuMenus) {
+      map.set(menu.id, menu)
+    }
     return map
   }, [skuMenus])
   const skuOptions = useMemo<ComboboxOption[]>(() => {
-    const opts = skuMenus.map((m) => ({
-      value: String(m.id),
-      label: m.name,
-      helper: m.stockType === 'portion' ? `${m.category} · lacak stok` : m.category,
+    const options = skuMenus.map((menu) => ({
+      value: String(menu.id),
+      label: menu.name,
+      helper: menu.stockType === 'portion' ? `${menu.category} · lacak stok` : menu.category,
     }))
-    return [{ value: '', label: '- tidak dihubungkan -' }, ...opts]
+    return [{ value: '', label: '- tidak dihubungkan -' }, ...options]
   }, [skuMenus])
 
   const rows = useMemo(
@@ -413,10 +421,10 @@ export function VariantBuilder({
     [value, basePrice],
   )
 
-  const updateGroup = (idx: number, next: VariantGroupState) => {
+  const updateGroup = (index: number, next: VariantGroupState) => {
     onChange({
       ...value,
-      groups: value.groups.map((g, i) => (i === idx ? next : g)),
+      groups: value.groups.map((group, position) => (position === index ? next : group)),
     })
   }
 
@@ -430,10 +438,10 @@ export function VariantBuilder({
     })
   }
 
-  const removeGroup = (idx: number) => {
+  const removeGroup = (index: number) => {
     onChange({
       ...value,
-      groups: value.groups.filter((_, i) => i !== idx),
+      groups: value.groups.filter((_, position) => position !== index),
     })
   }
 
@@ -441,7 +449,7 @@ export function VariantBuilder({
     const current =
       value.overrides[signature] ??
       (() => {
-        const row = rows.find((r) => r.signature === signature)
+        const row = rows.find((candidate) => candidate.signature === signature)
         return {
           price: row?.price ?? basePrice,
           stockTargetMenuId: row?.stockTargetMenuId ?? null,
@@ -467,13 +475,13 @@ export function VariantBuilder({
           </p>
         </div>
 
-        {value.groups.map((g, idx) => (
+        {value.groups.map((group, index) => (
           <OptionGroupEditor
-            key={idx}
-            group={g}
-            index={idx}
-            onChange={(next) => updateGroup(idx, next)}
-            onRemove={() => removeGroup(idx)}
+            key={index}
+            group={group}
+            index={index}
+            onChange={(next) => updateGroup(index, next)}
+            onRemove={() => removeGroup(index)}
           />
         ))}
 
@@ -516,8 +524,8 @@ export function VariantBuilder({
                   <Checkbox
                     label="Dijual"
                     checked={row.isActive}
-                    onCheckedChange={(c) =>
-                      setOverride(row.signature, { isActive: c })
+                    onCheckedChange={(checked) =>
+                      setOverride(row.signature, { isActive: checked })
                     }
                   />
                 </div>
@@ -527,9 +535,9 @@ export function VariantBuilder({
                     type="number"
                     inputMode="numeric"
                     value={row.price || ''}
-                    onChange={(e) =>
+                    onChange={(event) =>
                       setOverride(row.signature, {
-                        price: Number(e.target.value) || 0,
+                        price: Number(event.target.value) || 0,
                       })
                     }
                     min={0}
@@ -544,8 +552,8 @@ export function VariantBuilder({
                       const id = currentSkuId(row)
                       return id !== null ? String(id) : ''
                     })()}
-                    onChange={(v) => {
-                      const sku = v ? skuById.get(Number(v)) ?? null : null
+                    onChange={(skuValue) => {
+                      const sku = skuValue ? skuById.get(Number(skuValue)) ?? null : null
                       setOverride(row.signature, routeSkuLink(sku))
                     }}
                     options={skuOptions}

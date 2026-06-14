@@ -27,7 +27,7 @@ import CloseShiftBlockedModal, {
 export default function SettlementPage() {
   const { user } = useAuthStore()
   const navigate = useNavigate()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
 
@@ -59,18 +59,21 @@ export default function SettlementPage() {
     mutationFn: (id: number) => shiftService.closeShift(id, 'final'),
     onSuccess: () => {
       toast.success('Shift ditutup')
-      qc.invalidateQueries({ queryKey: ['shifts'] })
+      queryClient.invalidateQueries({ queryKey: ['shifts'] })
     },
-    onError: (err: AxiosError<{ data?: { openOrders?: OpenOrdersGroup[] } }>) => {
-      const groups = err.response?.data?.data?.openOrders
-      if (err.response?.status === 409 && groups?.length) setBlockedGroups(groups)
-      else toast.error((err as Error).message)
+    onError: (error: AxiosError<{ data?: { openOrders?: OpenOrdersGroup[] } }>) => {
+      const groups = error.response?.data?.data?.openOrders
+      if (error.response?.status === 409 && groups?.length) {
+        setBlockedGroups(groups)
+      } else {
+        toast.error((error as Error).message)
+      }
     },
   })
 
   const handleCloseShift = async () => {
     if (!targetShift) return
-    const ok = await confirm({
+    const confirmed = await confirm({
       title: `Tutup shift ${targetShift.type ?? ''}${
         targetShift.cashierName ? ` milik ${targetShift.cashierName}` : ''
       }?`,
@@ -78,7 +81,9 @@ export default function SettlementPage() {
       confirmText: 'Ya, Tutup',
       tone: 'danger',
     })
-    if (!ok) return
+    if (!confirmed) {
+      return
+    }
     closeShiftMutation.mutate(targetShift.id)
   }
 
@@ -139,7 +144,7 @@ export default function SettlementPage() {
 
 function SettlementFlow({ businessDate }: { businessDate: string }) {
   const { user } = useAuthStore()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
 
   const { data: preview, isLoading } = useQuery({
@@ -162,9 +167,9 @@ function SettlementFlow({ businessDate }: { businessDate: string }) {
     mutationFn: (id: number) => settlementService.review(id),
     onSuccess: () => {
       toast.success('Settlement di-review')
-      qc.invalidateQueries({ queryKey: ['settlement'] })
+      queryClient.invalidateQueries({ queryKey: ['settlement'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   if (isLoading || !preview) {
@@ -186,7 +191,7 @@ function SettlementFlow({ businessDate }: { businessDate: string }) {
 }
 
 function BlindCountForm({ preview }: { preview: SettlementPreview }) {
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   // REV 2.6: counts dinamis per payment_method.code (drop 6-field hardcoded).
   const [counts, setCounts] = useState<Record<string, number>>({})
@@ -196,30 +201,40 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
   // Initialize counts dari methods yang muncul di preview.system (sekali saja).
   useEffect(() => {
     if (!countsInitialized && preview.system.length > 0) {
-      const initial: Record<string, number> = {}
-      for (const s of preview.system) initial[s.paymentMethodCode] = 0
-      setCounts(initial)
+      const initialCounts: Record<string, number> = {}
+      for (const method of preview.system) {
+        initialCounts[method.paymentMethodCode] = 0
+      }
+      setCounts(initialCounts)
       setCountsInitialized(true)
     }
   }, [preview.system, countsInitialized])
 
-  // Auto-isi dari sistem: copy system totals ke counts.
+  // Auto-isi dari sistem: isi Fisik = Ekspektasi tiap metode. Untuk tunai, ekspektasi
+  // = penjualan cash + modal awal, jadi laci dianggap pas (selisih 0) — bukan cuma
+  // penjualan. Pakai settlementExpected yang sama dengan kolom Ekspektasi di layar.
   useEffect(() => {
     if (useSystemAsActual) {
-      const next: Record<string, number> = {}
-      for (const s of preview.system) next[s.paymentMethodCode] = s.total
-      setCounts(next)
+      const nextCounts: Record<string, number> = {}
+      for (const method of preview.system) {
+        nextCounts[method.paymentMethodCode] = settlementExpected(
+          method.paymentMethodCode,
+          method.total,
+          preview.openingCashTotal,
+        )
+      }
+      setCounts(nextCounts)
     }
-  }, [useSystemAsActual, preview.system])
+  }, [useSystemAsActual, preview.system, preview.openingCashTotal])
 
   const submit = useMutation({
     mutationFn: (payload: CreateSettlementPayload) => settlementService.create(payload),
     onSuccess: () => {
       toast.success('Settlement berhasil disubmit')
-      qc.invalidateQueries({ queryKey: ['settlements'] })
-      qc.invalidateQueries({ queryKey: ['settlement'] })
+      queryClient.invalidateQueries({ queryKey: ['settlements'] })
+      queryClient.invalidateQueries({ queryKey: ['settlement'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const handleSubmit = () => {
@@ -230,15 +245,15 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
   }
 
   const totalActual = preview.system.reduce(
-    (s, m) => s + (counts[m.paymentMethodCode] ?? 0),
+    (sum, method) => sum + (counts[method.paymentMethodCode] ?? 0),
     0,
   )
   const totalExpected = preview.system.reduce(
-    (s, m) => s + settlementExpected(m.paymentMethodCode, m.total, preview.openingCashTotal),
+    (sum, method) => sum + settlementExpected(method.paymentMethodCode, method.total, preview.openingCashTotal),
     0,
   )
   const totalVariance = totalActual - totalExpected
-  const hasAnyCount = preview.system.some((m) => (counts[m.paymentMethodCode] ?? 0) > 0)
+  const hasAnyCount = preview.system.some((method) => (counts[method.paymentMethodCode] ?? 0) > 0)
 
   return (
     <div className="space-y-3">
@@ -282,7 +297,7 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
             <div className="bg-neutral-50 p-3 rounded-lg">
               <Checkbox
                 label={<span className="font-medium">Auto-isi dari sistem</span>}
-                description="Skip blind count - gunakan kalau yakin tidak ada selisih."
+                description="Otomoatis isi dari total sistem."
                 checked={useSystemAsActual}
                 onCheckedChange={setUseSystemAsActual}
               />
@@ -294,43 +309,43 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
                 <span className="col-span-4 text-right">Ekspektasi</span>
                 <span className="col-span-4 text-right">Fisik</span>
               </div>
-              {preview.system.map((s) => {
-                const expectedVal = settlementExpected(
-                  s.paymentMethodCode,
-                  s.total,
+              {preview.system.map((method) => {
+                const expectedValue = settlementExpected(
+                  method.paymentMethodCode,
+                  method.total,
                   preview.openingCashTotal,
                 )
-                const isCash = s.paymentMethodCode === 'cash'
-                const actVal = counts[s.paymentMethodCode] ?? 0
-                const diff = actVal - expectedVal
+                const isCash = method.paymentMethodCode === 'cash'
+                const actualValue = counts[method.paymentMethodCode] ?? 0
+                const difference = actualValue - expectedValue
                 return (
                   <div
-                    key={s.paymentMethodCode}
+                    key={method.paymentMethodCode}
                     className="grid grid-cols-12 gap-2 items-center py-1.5 border-b border-neutral-100 last:border-0"
                   >
                     <span className="col-span-4 text-body-sm font-medium text-neutral-800 flex items-center gap-2 min-w-0">
                       <span
                         className="h-3 w-3 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: s.colorHex }}
+                        style={{ backgroundColor: method.colorHex }}
                         aria-hidden="true"
                       />
-                      <span className="truncate">{s.methodLabel}</span>
+                      <span className="truncate">{method.methodLabel}</span>
                     </span>
                     <span className="col-span-4 text-right text-body-sm text-neutral-600 tabular-nums">
-                      {formatCurrency(expectedVal)}
+                      {formatCurrency(expectedValue)}
                       {isCash && preview.openingCashTotal > 0 && (
                         <span className="block text-caption text-neutral-400">
-                          {formatCurrency(s.total)} jual + {formatCurrency(preview.openingCashTotal)} modal
+                          {formatCurrency(method.total)} jual + {formatCurrency(preview.openingCashTotal)} modal
                         </span>
                       )}
                     </span>
                     <input
                       type="number"
-                      value={counts[s.paymentMethodCode] || ''}
-                      onChange={(e) =>
-                        setCounts((c) => ({
-                          ...c,
-                          [s.paymentMethodCode]: Number(e.target.value) || 0,
+                      value={counts[method.paymentMethodCode] || ''}
+                      onChange={(event) =>
+                        setCounts((previousCounts) => ({
+                          ...previousCounts,
+                          [method.paymentMethodCode]: Number(event.target.value) || 0,
                         }))
                       }
                       min={0}
@@ -341,9 +356,9 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
                         'col-span-4 px-2 py-2 border border-neutral-300 rounded-md text-right text-body-sm tabular-nums',
                         'focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500',
                         'disabled:bg-neutral-50 disabled:cursor-not-allowed',
-                        diff !== 0 &&
-                          actVal > 0 &&
-                          (diff > 0 ? 'border-primary-300' : 'border-danger-300'),
+                        difference !== 0 &&
+                          actualValue > 0 &&
+                          (difference > 0 ? 'border-primary-300' : 'border-danger-300'),
                       )}
                     />
                   </div>
@@ -373,18 +388,18 @@ function BlindCountForm({ preview }: { preview: SettlementPreview }) {
               <div className="mt-3 pt-3 border-t border-neutral-100">
                 <p className="text-label text-neutral-600 mb-2">Breakdown per Bank</p>
                 <ul className="space-y-1">
-                  {preview.bankBreakdown.map((b, i) => (
+                  {preview.bankBreakdown.map((bank, index) => (
                     <li
-                      key={i}
+                      key={index}
                       className="flex justify-between text-body-sm text-neutral-700 tabular-nums"
                     >
                       <span>
                         <Badge tone="info" variant="soft" size="sm">
-                          {b.method.toUpperCase()}
+                          {bank.method.toUpperCase()}
                         </Badge>
-                        <span className="ml-2 font-medium">{b.bank}</span>
+                        <span className="ml-2 font-medium">{bank.bank}</span>
                       </span>
-                      <span>{formatCurrency(b.total)}</span>
+                      <span>{formatCurrency(bank.total)}</span>
                     </li>
                   ))}
                 </ul>
@@ -458,45 +473,45 @@ function SettlementDetailView({
                 </td>
               </tr>
             )}
-            {settlement.methodCounts.map((mc) => {
-              const sys = mc.expected
-              const act = mc.counted
-              const diff = mc.variance
-              const isCash = mc.paymentMethodCode === 'cash'
+            {settlement.methodCounts.map((methodCount) => {
+              const expectedValue = methodCount.expected
+              const countedValue = methodCount.counted
+              const difference = methodCount.variance
+              const isCash = methodCount.paymentMethodCode === 'cash'
               const cashModal = settlement.openingCashTotal
               return (
-                <tr key={mc.paymentMethodCode}>
+                <tr key={methodCount.paymentMethodCode}>
                   <td className="py-2 font-medium text-neutral-800">
                     <span className="flex items-center gap-2 min-w-0">
                       <span
                         className="h-3 w-3 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: mc.colorHex }}
+                        style={{ backgroundColor: methodCount.colorHex }}
                         aria-hidden="true"
                       />
-                      <span className="truncate">{mc.methodLabel}</span>
+                      <span className="truncate">{methodCount.methodLabel}</span>
                     </span>
                   </td>
                   <td className="py-2 text-right text-neutral-600">
-                    {formatCurrency(sys)}
+                    {formatCurrency(expectedValue)}
                     {isCash && cashModal > 0 && (
                       <span className="block text-caption text-neutral-400">
-                        {formatCurrency(mc.system)} jual + {formatCurrency(cashModal)} modal
+                        {formatCurrency(methodCount.system)} jual + {formatCurrency(cashModal)} modal
                       </span>
                     )}
                   </td>
                   <td className="py-2 text-right text-neutral-900 font-medium">
-                    {formatCurrency(act)}
+                    {formatCurrency(countedValue)}
                   </td>
                   <td
                     className={cn(
                       'py-2 text-right font-medium',
-                      diff === 0 && 'text-neutral-400',
-                      diff > 0 && 'text-primary-700',
-                      diff < 0 && 'text-danger-700',
+                      difference === 0 && 'text-neutral-400',
+                      difference > 0 && 'text-primary-700',
+                      difference < 0 && 'text-danger-700',
                     )}
                   >
-                    {diff > 0 ? '+' : ''}
-                    {formatCurrency(diff)}
+                    {difference > 0 ? '+' : ''}
+                    {formatCurrency(difference)}
                   </td>
                 </tr>
               )
@@ -529,18 +544,18 @@ function SettlementDetailView({
         <div>
           <p className="text-label text-neutral-600 mb-2">Breakdown per Bank</p>
           <ul className="divide-y divide-neutral-100">
-            {settlement.bankBreakdown.map((b, i) => (
+            {settlement.bankBreakdown.map((bank, index) => (
               <li
-                key={i}
+                key={index}
                 className="flex justify-between text-body-sm text-neutral-700 py-2 tabular-nums"
               >
                 <span>
                   <Badge tone="info" variant="soft" size="sm">
-                    {b.method.toUpperCase()}
+                    {bank.method.toUpperCase()}
                   </Badge>
-                  <span className="ml-2 font-medium text-neutral-900">{b.bank}</span>
+                  <span className="ml-2 font-medium text-neutral-900">{bank.bank}</span>
                 </span>
-                <span>{formatCurrency(b.total)}</span>
+                <span>{formatCurrency(bank.total)}</span>
               </li>
             ))}
           </ul>

@@ -24,19 +24,19 @@ import { useToast } from '@/design-system/hooks/useToast'
 import { useConfirm } from '@/design-system/hooks/useConfirm'
 
 const CATEGORIES: BillCategory[] = ['kebersihan', 'listrik', 'air', 'parkir', 'sewa']
-const CATEGORY_OPTIONS: ComboboxOption[] = CATEGORIES.map((c) => ({
-  value: c,
-  label: BILL_CATEGORY_LABEL[c],
+const CATEGORY_OPTIONS: ComboboxOption[] = CATEGORIES.map((category) => ({
+  value: category,
+  label: BILL_CATEGORY_LABEL[category],
 }))
 
 export default function BillsPage() {
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
   const [showCreate, setShowCreate] = useState<{ existing: Bill | null } | null>(null)
   const [monthFilter, setMonthFilter] = useState(() => {
-    const d = new Date()
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   })
 
   const { data: bills = [], isLoading } = useQuery({
@@ -48,32 +48,34 @@ export default function BillsPage() {
     mutationFn: (id: number) => billService.delete(id),
     onSuccess: () => {
       toast.success('Tagihan dihapus')
-      qc.invalidateQueries({ queryKey: ['bills'] })
+      queryClient.invalidateQueries({ queryKey: ['bills'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
-  const handleDelete = async (b: Bill) => {
-    const ok = await confirm({
+  const handleDelete = async (bill: Bill) => {
+    const confirmed = await confirm({
       title: 'Hapus tagihan?',
-      description: `${BILL_CATEGORY_LABEL[b.category]} ${b.month} sebesar ${formatCurrency(b.amount)}.`,
+      description: `${BILL_CATEGORY_LABEL[bill.category]} ${bill.month} sebesar ${formatCurrency(bill.amount)}.`,
       confirmText: 'Ya, Hapus',
       tone: 'danger',
     })
-    if (!ok) return
-    deleteMutation.mutate(b.id)
+    if (!confirmed) {
+      return
+    }
+    deleteMutation.mutate(bill.id)
   }
 
-  const totalMonth = bills.reduce((s, b) => s + b.amount, 0)
+  const totalMonth = bills.reduce((sum, bill) => sum + bill.amount, 0)
 
   const columns: DataTableColumn<Bill>[] = [
     {
       key: 'category',
       header: 'Kategori',
-      cell: (b) => (
+      cell: (bill) => (
         <div>
-          <div className="font-medium text-neutral-900">{BILL_CATEGORY_LABEL[b.category]}</div>
-          {b.note && <div className="text-caption text-neutral-500">{b.note}</div>}
+          <div className="font-medium text-neutral-900">{BILL_CATEGORY_LABEL[bill.category]}</div>
+          {bill.note && <div className="text-caption text-neutral-500">{bill.note}</div>}
         </div>
       ),
     },
@@ -81,35 +83,35 @@ export default function BillsPage() {
       key: 'note',
       header: 'Catatan',
       hideMobile: true,
-      cell: (b) => <span className="text-neutral-700">{b.note ?? '-'}</span>,
+      cell: (bill) => <span className="text-neutral-700">{bill.note ?? '-'}</span>,
     },
     {
       key: 'amount',
       header: 'Jumlah',
       align: 'right',
-      cell: (b) => (
-        <span className="font-semibold text-neutral-900 tabular-nums">{formatCurrency(b.amount)}</span>
+      cell: (bill) => (
+        <span className="font-semibold text-neutral-900 tabular-nums">{formatCurrency(bill.amount)}</span>
       ),
     },
     {
       key: 'actions',
       header: '',
       align: 'right',
-      cell: (b) => (
+      cell: (bill) => (
         <div className="inline-flex items-center gap-1">
           <IconButton
-            label={`Edit ${BILL_CATEGORY_LABEL[b.category]}`}
+            label={`Edit ${BILL_CATEGORY_LABEL[bill.category]}`}
             icon={<Edit2 />}
             variant="ghost"
             size="sm"
-            onClick={() => setShowCreate({ existing: b })}
+            onClick={() => setShowCreate({ existing: bill })}
           />
           <IconButton
-            label={`Hapus ${BILL_CATEGORY_LABEL[b.category]}`}
+            label={`Hapus ${BILL_CATEGORY_LABEL[bill.category]}`}
             icon={<Trash2 />}
             variant="ghost"
             size="sm"
-            onClick={() => handleDelete(b)}
+            onClick={() => handleDelete(bill)}
             className="text-danger-700 hover:bg-danger-50"
           />
         </div>
@@ -133,7 +135,7 @@ export default function BillsPage() {
           <input
             type="month"
             value={monthFilter}
-            onChange={(e) => setMonthFilter(e.target.value)}
+            onChange={(event) => setMonthFilter(event.target.value)}
             className="h-10 px-3 bg-white border border-neutral-300 rounded-md text-body-sm focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500"
             aria-label="Filter bulan"
           />
@@ -155,21 +157,21 @@ export default function BillsPage() {
           <DataTable
             columns={columns}
             data={bills}
-            rowKey={(b) => b.id}
+            rowKey={(bill) => bill.id}
             emptyTitle="Belum ada tagihan bulan ini"
             emptyDescription="Klik tombol Tagihan di atas untuk menambah."
-            mobileCard={(b) => (
+            mobileCard={(bill) => (
               <div className="space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="font-medium text-neutral-900">
                       <Receipt className="w-3.5 h-3.5 inline -mt-0.5 mr-1 text-neutral-400" />
-                      {BILL_CATEGORY_LABEL[b.category]}
+                      {BILL_CATEGORY_LABEL[bill.category]}
                     </p>
-                    {b.note && <p className="text-caption text-neutral-500 mt-0.5">{b.note}</p>}
+                    {bill.note && <p className="text-caption text-neutral-500 mt-0.5">{bill.note}</p>}
                   </div>
                   <p className="font-semibold text-neutral-900 tabular-nums shrink-0">
-                    {formatCurrency(b.amount)}
+                    {formatCurrency(bill.amount)}
                   </p>
                 </div>
                 <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-neutral-100">
@@ -178,14 +180,14 @@ export default function BillsPage() {
                     icon={<Edit2 />}
                     variant="ghost"
                     size="sm"
-                    onClick={() => setShowCreate({ existing: b })}
+                    onClick={() => setShowCreate({ existing: bill })}
                   />
                   <IconButton
                     label="Hapus"
                     icon={<Trash2 />}
                     variant="ghost"
                     size="sm"
-                    onClick={() => handleDelete(b)}
+                    onClick={() => handleDelete(bill)}
                     className="text-danger-700"
                   />
                 </div>
@@ -201,7 +203,7 @@ export default function BillsPage() {
             onClose={() => setShowCreate(null)}
             onSuccess={() => {
               setShowCreate(null)
-              qc.invalidateQueries({ queryKey: ['bills'] })
+              queryClient.invalidateQueries({ queryKey: ['bills'] })
             }}
           />
         )}
@@ -236,13 +238,13 @@ function BillFormModal({
       toast.success(existing ? 'Tagihan diperbarui' : 'Tagihan dicatat')
       onSuccess()
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(isOpen) => !isOpen && onClose()}
       title={existing ? 'Edit Tagihan' : 'Tambah Tagihan'}
       size="md"
       footer={
@@ -265,14 +267,14 @@ function BillFormModal({
             <input
               type="month"
               value={form.month}
-              onChange={(e) => setForm({ ...form, month: e.target.value })}
+              onChange={(event) => setForm({ ...form, month: event.target.value })}
               className="w-full h-10 px-3 bg-white border border-neutral-300 rounded-md text-body focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500"
             />
           </div>
           <Combobox
             label="Kategori"
             value={form.category}
-            onValueChange={(v) => setForm({ ...form, category: v as BillCategory })}
+            onValueChange={(value) => setForm({ ...form, category: value as BillCategory })}
             options={CATEGORY_OPTIONS}
             searchPlaceholder="Cari kategori..."
           />
@@ -282,7 +284,7 @@ function BillFormModal({
           type="number"
           inputMode="numeric"
           value={form.amount || ''}
-          onChange={(e) => setForm({ ...form, amount: Number(e.target.value) || 0 })}
+          onChange={(event) => setForm({ ...form, amount: Number(event.target.value) || 0 })}
           min={0}
           step={1000}
           required
@@ -291,7 +293,7 @@ function BillFormModal({
           label="Catatan (opsional)"
           type="text"
           value={form.note ?? ''}
-          onChange={(e) => setForm({ ...form, note: e.target.value })}
+          onChange={(event) => setForm({ ...form, note: event.target.value })}
           placeholder="Mis. PLN periode 24 Apr - 24 Mei"
         />
       </div>

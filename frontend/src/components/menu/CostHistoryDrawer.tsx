@@ -13,21 +13,21 @@ export function CostHistoryDrawer({ menuId, onClose }: { menuId: number; onClose
     queryKey: ['menuCostHistory', menuId],
     queryFn: () => menuService.costHistory(menuId),
   })
-  const movements: HistoryMovement[] = (data ?? []).map((m) => ({
-    id: m.id,
-    reasonLabel: COST_REASON_LABEL[m.reason],
-    delta: (m.costAfter ?? 0) - (m.costBefore ?? 0),
-    qtyBefore: m.costBefore,
-    qtyAfter: m.costAfter,
-    note: m.note,
-    userName: m.userName,
-    createdAt: m.createdAt,
+  const movements: HistoryMovement[] = (data ?? []).map((movement) => ({
+    id: movement.id,
+    reasonLabel: COST_REASON_LABEL[movement.reason],
+    delta: (movement.costAfter ?? 0) - (movement.costBefore ?? 0),
+    qtyBefore: movement.costBefore,
+    qtyAfter: movement.costAfter,
+    note: movement.note,
+    userName: movement.userName,
+    createdAt: movement.createdAt,
     sourceLabel: null,
   }))
   return (
     <StockHistorySheet
       open
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(isOpen) => !isOpen && onClose()}
       title="Riwayat Modal"
       isLoading={isLoading}
       movements={movements}

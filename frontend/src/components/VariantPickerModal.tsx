@@ -25,6 +25,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Check } from 'lucide-react'
 import type { Menu, MenuVariant, TransactionItem } from '@/types'
 import { menuService } from '@/services/menuService'
+import { resolveStockUsage } from '@/lib/stock'
+import { useStock } from '@/hooks/useStock'
 import { formatCurrency, cn } from '@/lib/utils'
 import { Dialog, Button, Skeleton } from '@/design-system/primitives'
 
@@ -45,6 +47,8 @@ export interface VariantPickResult {
   >
   /** Free-preference (grup affectsVariant=false). */
   preferences?: { groupLabel: string; chosenLabel: string }[]
+  /** REV no-negative-stock: konsumsi stok per unit (resolveStockUsage). */
+  stockUsage?: { menuId: number; qty: number }[]
 }
 
 interface Props {
@@ -78,10 +82,24 @@ export default function VariantPickerModal({ menu, onConfirm, onClose, initialIt
 
   const resolved = needsFetch ? fetched : menu
 
+  // REV no-negative-stock: semua jalur confirm lewat sini supaya stockUsage
+  // selalu terisi (resolveStockUsage dari resolved menu detail).
+  const handleConfirm = (result: VariantPickResult) =>
+    onConfirm({
+      ...result,
+      // PaketPicker sudah menghitung stockUsage (punya SKU hop varian) -> pakai apa adanya.
+      // Jalur varian/simple tidak set stockUsage -> hitung di sini dari resolved menu.
+      stockUsage:
+        result.stockUsage ??
+        (resolved
+          ? resolveStockUsage(resolved, result.variantId ?? null, result.paketChoices ?? null)
+          : undefined),
+    })
+
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(isOpen) => !isOpen && onClose()}
       title={menu.name}
       description={
         <span className="tabular-nums">
@@ -100,7 +118,7 @@ export default function VariantPickerModal({ menu, onConfirm, onClose, initialIt
       ) : !resolved ? (
         <p className="text-body-sm text-neutral-600 py-4">Gagal memuat detail menu.</p>
       ) : (
-        <PickerBody menu={resolved} onConfirm={onConfirm} onClose={onClose} initialItem={initialItem} confirmLabel={confirmLabel} />
+        <PickerBody menu={resolved} onConfirm={handleConfirm} onClose={onClose} initialItem={initialItem} confirmLabel={confirmLabel} />
       )}
     </Dialog>
   )
@@ -158,7 +176,7 @@ function PickerBody({
 }
 
 // ============================================================
-// Shared: option button grid (sama style dengan SubOptionsModal lama).
+// Option VariantPicker - untuk menu. Pilih opsi per grup, match ke varian.
 // ============================================================
 
 function OptionGrid({
@@ -166,32 +184,48 @@ function OptionGrid({
   selectedKey,
   onSelect,
 }: {
-  options: { key: string; label: string; sub?: string }[]
+  // stock = sisa stok SKU pilihan (null = tak di-track / tak dibatasi).
+  // disabled = pilihan tidak bisa dipilih (mis. stok habis).
+  options: { key: string; label: string; sub?: string; stock?: number | null; disabled?: boolean }[]
   selectedKey: string | null
   onSelect: (key: string) => void
 }) {
   return (
     <div className="flex flex-wrap gap-2">
-      {options.map((opt) => {
-        const isActive = selectedKey === opt.key
+      {options.map((option) => {
+        const isActive = selectedKey === option.key
+        const isSoldOut = option.disabled === true
         return (
           <button
-            key={opt.key}
+            key={option.key}
             type="button"
-            onClick={() => onSelect(opt.key)}
+            disabled={isSoldOut}
+            onClick={() => onSelect(option.key)}
             aria-pressed={isActive}
             className={cn(
               'min-h-[44px] px-4 py-2 rounded-lg border text-body-sm font-medium transition-colors text-left',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40',
-              isActive
-                ? 'bg-primary-50 border-primary-500 text-primary-800 ring-1 ring-primary-500/40'
-                : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50 active:bg-neutral-100',
+              isSoldOut
+                ? 'bg-neutral-100 border-neutral-200 text-neutral-400 cursor-not-allowed'
+                : isActive
+                  ? 'bg-primary-50 border-primary-500 text-primary-800 ring-1 ring-primary-500/40'
+                  : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50 active:bg-neutral-100',
             )}
           >
-            <span>{opt.label}</span>
-            {opt.sub && (
-              <span className="block text-caption font-normal text-neutral-500 tabular-nums">
-                {opt.sub}
+            <span>
+              {option.label}
+              {option.stock != null && (
+                <span className="tabular-nums font-normal"> [{option.stock}]</span>
+              )}
+            </span>
+            {(isSoldOut || option.sub) && (
+              <span
+                className={cn(
+                  'block text-caption font-normal tabular-nums',
+                  isSoldOut ? 'text-warning-600' : 'text-neutral-500',
+                )}
+              >
+                {isSoldOut ? 'Habis' : option.sub}
               </span>
             )}
           </button>
@@ -217,38 +251,60 @@ function VariantPicker({
   confirmLabel?: string
 }) {
   const groups = useMemo(
-    () => [...(menu.optionGroups ?? [])].sort((a, b) => a.displayOrder - b.displayOrder),
+    () => [...(menu.optionGroups ?? [])].sort((groupA, groupB) => groupA.displayOrder - groupB.displayOrder),
     [menu.optionGroups],
   )
   // REV 2.10 P7: varian nonaktif (isActive=false) tidak boleh ikut matching/selection.
   const variants = useMemo(
-    () => (menu.variants ?? []).filter((v) => v.isActive !== false),
+    () => (menu.variants ?? []).filter((variant) => variant.isActive !== false),
     [menu.variants],
   )
+
+  const stock = useStock()
+  // Sisa stok 1 varian (lewat stockTargetMenuId-nya), SUDAH dikurangi isi cart.
+  // null = tak dibatasi (nonStock / tak ada).
+  const variantRemaining = (variant: MenuVariant): number | null => {
+    if (variant.stockTargetMenuId == null) {
+      return null
+    }
+    return stock.remainingForMenu(variant.stockTargetMenuId)
+  }
 
   // REV 2.14: pre-fill dari item tersimpan. Grup affectsVariant diisi dari
   // variant.optionIds; grup free-preference dari selections isPreference=true
   // (cocokkan nama grup + label opsi). Dihitung sekali (mount).
   const initialSelection = useMemo<Record<number, number>>(() => {
-    const sel: Record<number, number> = {}
-    if (!initialItem) return sel
-    const optionToGroup = new Map<number, number>()
-    for (const g of groups) for (const o of g.options) optionToGroup.set(o.id, g.id)
-    const v = variants.find((vr) => vr.id === initialItem.variantId)
-    if (v) {
-      for (const oid of v.optionIds) {
-        const gid = optionToGroup.get(oid)
-        if (gid !== undefined) sel[gid] = oid
+    const selectionByGroupId: Record<number, number> = {}
+    if (!initialItem) return selectionByGroupId
+    const groupIdByOptionId = new Map<number, number>()
+    for (const group of groups) {
+      for (const option of group.options) {
+        groupIdByOptionId.set(option.id, group.id)
       }
     }
-    for (const s of initialItem.selections ?? []) {
-      if (!s.isPreference) continue
-      const g = groups.find((gr) => gr.name === s.groupOrSlotLabel)
-      if (!g) continue
-      const o = g.options.find((op) => op.label === s.chosenLabel)
-      if (o) sel[g.id] = o.id
+    const initialVariant = variants.find((variant) => variant.id === initialItem.variantId)
+    if (initialVariant) {
+      for (const optionId of initialVariant.optionIds) {
+        const groupId = groupIdByOptionId.get(optionId)
+        if (groupId !== undefined) {
+          selectionByGroupId[groupId] = optionId
+        }
+      }
     }
-    return sel
+    for (const savedSelection of initialItem.selections ?? []) {
+      if (!savedSelection.isPreference) {
+        continue
+      }
+      const group = groups.find((candidate) => candidate.name === savedSelection.groupOrSlotLabel)
+      if (!group) {
+        continue
+      }
+      const option = group.options.find((candidate) => candidate.label === savedSelection.chosenLabel)
+      if (option) {
+        selectionByGroupId[group.id] = option.id
+      }
+    }
+    return selectionByGroupId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -256,24 +312,28 @@ function VariantPicker({
   const [selection, setSelection] = useState<Record<number, number>>(initialSelection)
 
   const handleSelect = (groupId: number, optionId: number) => {
-    setSelection((prev) => ({ ...prev, [groupId]: optionId }))
+    setSelection((previousSelection) => ({ ...previousSelection, [groupId]: optionId }))
   }
 
   // Resolve matched variant: set chosen optionId dari grup affectsVariant=true
   // harus EXACT EQUAL dengan variant.optionIds set.
   const matchedVariant: MenuVariant | null = useMemo(() => {
-    const variantGroups = groups.filter((g) => g.affectsVariant)
+    const variantGroups = groups.filter((group) => group.affectsVariant)
     // Semua grup affectsVariant harus sudah dipilih.
-    if (variantGroups.some((g) => selection[g.id] === undefined)) return null
+    if (variantGroups.some((group) => selection[group.id] === undefined)) {
+      return null
+    }
     const chosenIds = variantGroups
-      .map((g) => selection[g.id]!)
+      .map((group) => selection[group.id]!)
       .slice()
-      .sort((a, b) => a - b)
+      .sort((optionIdA, optionIdB) => optionIdA - optionIdB)
     return (
-      variants.find((v) => {
-        if (v.optionIds.length !== chosenIds.length) return false
-        const sorted = [...v.optionIds].sort((a, b) => a - b)
-        return sorted.every((id, i) => id === chosenIds[i])
+      variants.find((variant) => {
+        if (variant.optionIds.length !== chosenIds.length) {
+          return false
+        }
+        const sorted = [...variant.optionIds].sort((optionIdA, optionIdB) => optionIdA - optionIdB)
+        return sorted.every((id, index) => id === chosenIds[index])
       }) ?? null
     )
   }, [groups, variants, selection])
@@ -281,20 +341,36 @@ function VariantPicker({
   // Preferences dari grup affectsVariant=false.
   const preferences = useMemo(() => {
     return groups
-      .filter((g) => !g.affectsVariant)
-      .map((g) => {
-        const optId = selection[g.id]
-        const opt = g.options.find((o) => o.id === optId)
-        return opt ? { groupLabel: g.name, chosenLabel: opt.label } : null
+      .filter((group) => !group.affectsVariant)
+      .map((group) => {
+        const optionId = selection[group.id]
+        const option = group.options.find((candidate) => candidate.id === optionId)
+        return option ? { groupLabel: group.name, chosenLabel: option.label } : null
       })
-      .filter((p): p is { groupLabel: string; chosenLabel: string } => p !== null)
+      .filter((preference): preference is { groupLabel: string; chosenLabel: string } => preference !== null)
   }, [groups, selection])
 
   // Semua grup (variant + preference) harus terisi (kalau punya opsi).
   const allGroupsChosen = groups.every(
-    (g) => g.options.length === 0 || selection[g.id] !== undefined,
+    (group) => group.options.length === 0 || selection[group.id] !== undefined,
   )
-  const canConfirm = allGroupsChosen && matchedVariant !== null
+  // Gate stok: varian hasil match tidak boleh sold out (sisa <= 0). Ini juga menangkap
+  // varian multi-grup yang tak bisa di-cap per-opsi di bawah.
+  const matchedRemaining = matchedVariant ? variantRemaining(matchedVariant) : null
+  const matchedSoldOut = matchedRemaining !== null && matchedRemaining <= 0
+  const canConfirm = allGroupsChosen && matchedVariant !== null && !matchedSoldOut
+
+  // Per-opsi sisa stok HANYA untuk grup-varian tunggal (1 opsi = 1 varian). Kombinasi
+  // multi-grup tak bisa dipetakan per-opsi -> diserahkan ke gate tombol di atas.
+  const affectsVariantGroups = groups.filter((group) => group.affectsVariant)
+  const singleVariantGroupId = affectsVariantGroups.length === 1 ? affectsVariantGroups[0]!.id : null
+  const optionRemaining = (groupId: number, optionId: number): number | null => {
+    if (groupId !== singleVariantGroupId) return null
+    const variant = variants.find(
+      (candidate) => candidate.optionIds.length === 1 && candidate.optionIds[0] === optionId,
+    )
+    return variant ? variantRemaining(variant) : null
+  }
 
   const handleConfirm = () => {
     if (!matchedVariant) return
@@ -315,8 +391,16 @@ function VariantPicker({
           <p className="text-label text-neutral-700 mb-2">{group.name}</p>
           <OptionGrid
             options={[...group.options]
-              .sort((a, b) => a.displayOrder - b.displayOrder)
-              .map((o) => ({ key: String(o.id), label: o.label }))}
+              .sort((optionA, optionB) => optionA.displayOrder - optionB.displayOrder)
+              .map((option) => {
+                const remaining = optionRemaining(group.id, option.id)
+                return {
+                  key: String(option.id),
+                  label: option.label,
+                  stock: remaining,
+                  disabled: remaining !== null && remaining <= 0,
+                }
+              })}
             selectedKey={
               selection[group.id] !== undefined ? String(selection[group.id]) : null
             }
@@ -335,6 +419,9 @@ function VariantPicker({
       {/* REV 2.10 P7: semua grup terpilih tapi tidak ada varian AKTIF yang match. */}
       {!matchedVariant && allGroupsChosen && (
         <p className="text-caption text-warning-700">Kombinasi ini tidak tersedia</p>
+      )}
+      {matchedSoldOut && (
+        <p className="text-caption text-warning-700">Stok {matchedVariant?.label} habis</p>
       )}
 
       <Button
@@ -366,45 +453,56 @@ function PaketPicker({
   confirmLabel?: string
 }) {
   const components = useMemo(
-    () => [...(menu.paketComponents ?? [])].sort((a, b) => a.displayOrder - b.displayOrder),
+    () => [...(menu.paketComponents ?? [])].sort((componentA, componentB) => componentA.displayOrder - componentB.displayOrder),
     [menu.paketComponents],
   )
-  const fixedComponents = components.filter((c) => c.kind === 'fixed')
-  const choiceComponents = components.filter((c) => c.kind === 'choice')
+  const fixedComponents = components.filter((component) => component.kind === 'fixed')
+  const choiceComponents = components.filter((component) => component.kind === 'choice')
+
+  const stock = useStock()
 
   // REV 2.14: pre-fill dari item tersimpan. Untuk tiap slot choice, cocokkan
   // selection tersimpan (label slot + label opsi) → set opsi terpilih; seed
   // subPicks dari targetVariantId bila ada (caption varian best-effort = chosenLabel).
   const initialPaketState = useMemo(() => {
-    const sel: Record<number, number> = {}
-    const subs: Record<number, { variantId: number; variantLabel: string }> = {}
-    for (const s of initialItem?.selections ?? []) {
-      if (s.isPreference) continue
-      const comp = choiceComponents.find((c) => c.label === s.groupOrSlotLabel)
-      if (!comp) continue
-      const opt =
-        comp.choiceOptions.find((o) => o.label === s.chosenLabel) ??
-        comp.choiceOptions.find((o) =>
-          s.targetVariantId != null
-            ? o.targetVariantId === s.targetVariantId
-            : o.targetMenuId === s.targetMenuId,
+    const selectionByComponentId: Record<number, number> = {}
+    const subVariantByComponentId: Record<number, { variantId: number; variantLabel: string }> = {}
+    for (const savedSelection of initialItem?.selections ?? []) {
+      if (savedSelection.isPreference) {
+        continue
+      }
+      const component = choiceComponents.find((candidate) => candidate.label === savedSelection.groupOrSlotLabel)
+      if (!component) {
+        continue
+      }
+      const option =
+        component.choiceOptions.find((candidate) => candidate.label === savedSelection.chosenLabel) ??
+        component.choiceOptions.find((candidate) =>
+          savedSelection.targetVariantId != null
+            ? candidate.targetVariantId === savedSelection.targetVariantId
+            : candidate.targetMenuId === savedSelection.targetMenuId,
         )
-      if (!opt) continue
-      sel[comp.id] = opt.id
-      if (s.targetVariantId != null) {
-        subs[comp.id] = { variantId: s.targetVariantId, variantLabel: s.chosenLabel }
+      if (!option) {
+        continue
+      }
+      selectionByComponentId[component.id] = option.id
+      if (savedSelection.targetVariantId != null) {
+        subVariantByComponentId[component.id] = {
+          variantId: savedSelection.targetVariantId,
+          variantLabel: savedSelection.chosenLabel,
+        }
       }
     }
-    return { sel, subs }
+    return { selection: selectionByComponentId, subPicks: subVariantByComponentId }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // selection per choice slot: { componentId -> optionId }
-  const [selection, setSelection] = useState<Record<number, number>>(initialPaketState.sel)
+  const [selection, setSelection] = useState<Record<number, number>>(initialPaketState.selection)
   // sub-variant pick per slot (kalau opsi target adalah menu varian): { componentId -> {variantId, variantLabel} }
   const [subPicks, setSubPicks] = useState<
-    Record<number, { variantId: number; variantLabel: string }>
-  >(initialPaketState.subs)
+    Record<number, { variantId: number; variantLabel: string; stockSkuMenuId?: number | null }>
+  >(initialPaketState.subPicks)
   // nested picker target: menu varian + komponen yang sedang dipilih sub-variannya.
   const [nestedTarget, setNestedTarget] = useState<{
     componentId: number
@@ -417,12 +515,12 @@ function PaketPicker({
     targetMenuId: number | null,
     targetVariantId: number | null,
   ) => {
-    setSelection((prev) => ({ ...prev, [componentId]: optionId }))
+    setSelection((previousSelection) => ({ ...previousSelection, [componentId]: optionId }))
     // Reset sub-pick lama untuk slot ini saat ganti opsi.
-    setSubPicks((prev) => {
-      const next = { ...prev }
-      delete next[componentId]
-      return next
+    setSubPicks((previousSubPicks) => {
+      const nextSubPicks = { ...previousSubPicks }
+      delete nextSubPicks[componentId]
+      return nextSubPicks
     })
     // Buka nested sub-picker HANYA kalau opsi mengarah ke sebuah menu tanpa varian
     // spesifik yang sudah dipin. NestedVariantLoader fetch detail untuk cek apakah
@@ -435,9 +533,15 @@ function PaketPicker({
 
   const handleNestedConfirm = (componentId: number, result: VariantPickResult) => {
     if (result.variantId != null && result.variantLabel) {
-      setSubPicks((prev) => ({
-        ...prev,
-        [componentId]: { variantId: result.variantId!, variantLabel: result.variantLabel! },
+      setSubPicks((previousSubPicks) => ({
+        ...previousSubPicks,
+        [componentId]: {
+          variantId: result.variantId!,
+          variantLabel: result.variantLabel!,
+          // SKU stok varian hasil hop (resolveStockUsage menu varian = [{stockTargetMenuId, 1}]).
+          // null kalau varian nonStock (tidak membatasi cap).
+          stockSkuMenuId: result.stockUsage?.[0]?.menuId ?? null,
+        },
       }))
     }
     setNestedTarget(null)
@@ -445,7 +549,7 @@ function PaketPicker({
 
   // Semua choice slot harus terpilih.
   const allChoicesChosen = choiceComponents.every(
-    (c) => c.choiceOptions.length === 0 || selection[c.id] !== undefined,
+    (component) => component.choiceOptions.length === 0 || selection[component.id] !== undefined,
   )
 
   const handleConfirm = () => {
@@ -453,27 +557,46 @@ function PaketPicker({
       string,
       { targetMenuId: number; variantId?: number | null; chosenLabel: string }
     > = {}
+    // SKU stok per slot untuk pilihan yang menarget varian (hop varian -> stockTargetMenuId,
+    // diresolusi saat sub-pick). Dioper ke resolveStockUsage supaya cap cart row akurat.
+    const choiceVariantSkuByLabel: Record<string, number> = {}
     // REV: tambahan harga (upcharge) opsi terpilih masuk ke harga paket. Backend
     // recompute angka yang sama dari graph (resolvePaketUpcharge) - ini biar tampilan
     // cart/pembayaran cocok dengan yang ditagih.
     let upcharge = 0
-    for (const comp of choiceComponents) {
-      const optId = selection[comp.id]
-      const opt = comp.choiceOptions.find((o) => o.id === optId)
-      if (!opt || opt.targetMenuId == null) continue
-      if (opt.upcharge) upcharge += opt.upcharge
-      const sub = subPicks[comp.id]
-      paketChoices[comp.label] = {
-        targetMenuId: opt.targetMenuId,
-        variantId: sub?.variantId ?? opt.targetVariantId ?? null,
-        chosenLabel: opt.label,
+    for (const component of choiceComponents) {
+      const optionId = selection[component.id]
+      const option = component.choiceOptions.find((candidate) => candidate.id === optionId)
+      if (!option || option.targetMenuId == null) {
+        continue
+      }
+      if (option.upcharge) {
+        upcharge += option.upcharge
+      }
+      const subPick = subPicks[component.id]
+      paketChoices[component.label] = {
+        targetMenuId: option.targetMenuId,
+        variantId: subPick?.variantId ?? option.targetVariantId ?? null,
+        chosenLabel: option.label,
+      }
+      if (subPick?.stockSkuMenuId != null) {
+        choiceVariantSkuByLabel[component.label] = subPick.stockSkuMenuId
       }
     }
+    const hasChoices = Object.keys(paketChoices).length > 0
     onConfirm({
       menuId: menu.id,
       unitPrice: menu.price + upcharge,
       displayLabel: menu.name,
-      paketChoices: Object.keys(paketChoices).length > 0 ? paketChoices : undefined,
+      paketChoices: hasChoices ? paketChoices : undefined,
+      // Hitung stockUsage DI SINI (PaketPicker punya SKU hop varian) supaya cap cart row
+      // akurat. VariantPickerModal.handleConfirm memakai stockUsage ini apa adanya bila ada.
+      stockUsage: resolveStockUsage(
+        menu,
+        null,
+        hasChoices ? paketChoices : undefined,
+        Object.keys(choiceVariantSkuByLabel).length > 0 ? choiceVariantSkuByLabel : undefined,
+      ),
     })
   }
 
@@ -484,16 +607,16 @@ function PaketPicker({
         <div>
           <p className="text-label text-neutral-700 mb-2">Item Termasuk</p>
           <ul className="flex flex-col gap-1">
-            {fixedComponents.map((c) => (
+            {fixedComponents.map((component) => (
               <li
-                key={c.id}
+                key={component.id}
                 className="flex items-center gap-2 text-body-sm text-neutral-800"
               >
                 <Check className="h-4 w-4 text-success-600 shrink-0" aria-hidden />
                 <span>
-                  {c.label}
-                  {c.qty > 1 && (
-                    <span className="text-neutral-500 tabular-nums"> ×{c.qty}</span>
+                  {component.label}
+                  {component.qty > 1 && (
+                    <span className="text-neutral-500 tabular-nums"> ×{component.qty}</span>
                   )}
                 </span>
               </li>
@@ -503,37 +626,48 @@ function PaketPicker({
       )}
 
       {/* Komponen choice (slot pilihan) */}
-      {choiceComponents.map((comp) => {
-        const chosenOptId = selection[comp.id]
-        const sub = subPicks[comp.id]
+      {choiceComponents.map((component) => {
+        const chosenOptionId = selection[component.id]
+        const subPick = subPicks[component.id]
         return (
-          <div key={comp.id}>
+          <div key={component.id}>
             <p className="text-label text-neutral-700 mb-2">
-              {comp.label}
-              {comp.qty > 1 && (
-                <span className="text-neutral-500 tabular-nums"> (×{comp.qty})</span>
+              {component.label}
+              {component.qty > 1 && (
+                <span className="text-neutral-500 tabular-nums"> (×{component.qty})</span>
               )}
             </p>
             <OptionGrid
-              options={comp.choiceOptions.map((o) => ({
-                key: String(o.id),
-                label: o.label,
-                sub: o.upcharge > 0 ? `+${formatCurrency(o.upcharge)}` : undefined,
-              }))}
-              selectedKey={chosenOptId !== undefined ? String(chosenOptId) : null}
+              options={component.choiceOptions.map((option) => {
+                // Opsi SKU porsi langsung (mis. "Paha Goreng" -> #5): tampilkan sisa + disable
+                // kalau habis. Opsi yang menarget menu varian (nonStock) -> remaining null ->
+                // tanpa badge; sisa stoknya muncul saat sub-pick (picker varian nested).
+                let remaining: number | null = null
+                if (option.targetMenuId != null) {
+                  remaining = stock.remainingForMenu(option.targetMenuId)
+                }
+                return {
+                  key: String(option.id),
+                  label: option.label,
+                  sub: option.upcharge > 0 ? `+${formatCurrency(option.upcharge)}` : undefined,
+                  stock: remaining,
+                  disabled: remaining !== null && remaining <= 0,
+                }
+              })}
+              selectedKey={chosenOptionId !== undefined ? String(chosenOptionId) : null}
               onSelect={(key) => {
-                const opt = comp.choiceOptions.find((o) => o.id === Number(key))
+                const option = component.choiceOptions.find((candidate) => candidate.id === Number(key))
                 handleSelectOption(
-                  comp.id,
+                  component.id,
                   Number(key),
-                  opt?.targetMenuId ?? null,
-                  opt?.targetVariantId ?? null,
+                  option?.targetMenuId ?? null,
+                  option?.targetVariantId ?? null,
                 )
               }}
             />
-            {sub && (
+            {subPick && (
               <p className="text-caption text-primary-700 mt-1.5">
-                Varian: {sub.variantLabel}
+                Varian: {subPick.variantLabel}
               </p>
             )}
           </div>

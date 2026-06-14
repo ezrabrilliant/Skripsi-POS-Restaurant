@@ -82,34 +82,36 @@ export function buildPaketComponentsPayload(
   const components: PaketComponentUpsertPayload[] = []
   let order = 0
 
-  for (const f of state.fixedItems) {
-    if (f.targetMenuId === null) continue
+  for (const fixedItem of state.fixedItems) {
+    if (fixedItem.targetMenuId === null) {
+      continue
+    }
     // Backend wajib label non-empty utk fixed juga. Derive dari nama menu target,
     // trim, dan fallback "Item" kalau kosong/whitespace/tak ketemu.
-    const derivedName = (menuNameById.get(f.targetMenuId) ?? '').trim()
+    const derivedName = (menuNameById.get(fixedItem.targetMenuId) ?? '').trim()
     components.push({
       kind: 'fixed',
       label: derivedName || 'Item',
-      qty: f.qty > 0 ? f.qty : 1,
+      qty: fixedItem.qty > 0 ? fixedItem.qty : 1,
       displayOrder: order++,
-      targetMenuId: f.targetMenuId,
+      targetMenuId: fixedItem.targetMenuId,
       targetVariantId: null,
       choiceOptions: [],
     })
   }
 
-  for (const c of state.choices) {
-    const choiceOptions: PaketChoiceOptionUpsertPayload[] = c.options
-      .filter((o) => o.label.trim())
-      .map((o) => ({
-        label: o.label.trim(),
-        targetMenuId: o.targetMenuId,
-        targetVariantId: o.targetVariantId,
-        upcharge: o.upcharge > 0 ? o.upcharge : 0,
+  for (const choice of state.choices) {
+    const choiceOptions: PaketChoiceOptionUpsertPayload[] = choice.options
+      .filter((option) => option.label.trim())
+      .map((option) => ({
+        label: option.label.trim(),
+        targetMenuId: option.targetMenuId,
+        targetVariantId: option.targetVariantId,
+        upcharge: option.upcharge > 0 ? option.upcharge : 0,
       }))
     components.push({
       kind: 'choice',
-      label: c.label.trim(),
+      label: choice.label.trim(),
       qty: 1,
       displayOrder: order++,
       targetMenuId: null,
@@ -123,23 +125,23 @@ export function buildPaketComponentsPayload(
 
 /** Konversi Menu detail (paketComponents) -> editor state (edit mode). */
 export function menuToPaketBuilderState(menu: Menu): PaketBuilderValue {
-  const comps = (menu.paketComponents ?? [])
+  const components = (menu.paketComponents ?? [])
     .slice()
-    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .sort((componentA, componentB) => componentA.displayOrder - componentB.displayOrder)
 
-  const fixedItems: PaketFixedState[] = comps
-    .filter((c) => c.kind === 'fixed')
-    .map((c) => ({ targetMenuId: c.targetMenuId, qty: c.qty > 0 ? c.qty : 1 }))
+  const fixedItems: PaketFixedState[] = components
+    .filter((component) => component.kind === 'fixed')
+    .map((component) => ({ targetMenuId: component.targetMenuId, qty: component.qty > 0 ? component.qty : 1 }))
 
-  const choices: PaketChoiceState[] = comps
-    .filter((c) => c.kind === 'choice')
-    .map((c) => ({
-      label: c.label,
-      options: c.choiceOptions.map((o) => ({
-        label: o.label,
-        targetMenuId: o.targetMenuId,
-        targetVariantId: o.targetVariantId,
-        upcharge: o.upcharge,
+  const choices: PaketChoiceState[] = components
+    .filter((component) => component.kind === 'choice')
+    .map((component) => ({
+      label: component.label,
+      options: component.choiceOptions.map((option) => ({
+        label: option.label,
+        targetMenuId: option.targetMenuId,
+        targetVariantId: option.targetVariantId,
+        upcharge: option.upcharge,
       })),
     }))
 
@@ -159,16 +161,16 @@ function FixedItemsSection({
   onChange: (next: PaketFixedState[]) => void
   menuOptions: ComboboxOption[]
 }) {
-  const updateAt = (idx: number, patch: Partial<PaketFixedState>) => {
-    onChange(items.map((it, i) => (i === idx ? { ...it, ...patch } : it)))
+  const updateAt = (index: number, patch: Partial<PaketFixedState>) => {
+    onChange(items.map((item, position) => (position === index ? { ...item, ...patch } : item)))
   }
 
   const addItem = () => {
     onChange([...items, { targetMenuId: null, qty: 1 }])
   }
 
-  const removeAt = (idx: number) => {
-    onChange(items.filter((_, i) => i !== idx))
+  const removeAt = (index: number) => {
+    onChange(items.filter((_, position) => position !== index))
   }
 
   return (
@@ -184,16 +186,16 @@ function FixedItemsSection({
 
       {items.length > 0 && (
         <ul className="flex flex-col gap-2">
-          {items.map((item, idx) => (
+          {items.map((item, index) => (
             <li
-              key={idx}
+              key={index}
               className="flex items-end gap-2 rounded-md border border-neutral-200 bg-white p-2.5"
             >
               <Combobox
                 label="Menu"
                 value={item.targetMenuId !== null ? String(item.targetMenuId) : ''}
-                onValueChange={(v) =>
-                  updateAt(idx, { targetMenuId: v ? Number(v) : null })
+                onValueChange={(value) =>
+                  updateAt(index, { targetMenuId: value ? Number(value) : null })
                 }
                 options={menuOptions}
                 placeholder="Pilih menu..."
@@ -206,16 +208,16 @@ function FixedItemsSection({
                 type="number"
                 inputMode="numeric"
                 value={item.qty || ''}
-                onChange={(e) => updateAt(idx, { qty: Number(e.target.value) || 0 })}
+                onChange={(event) => updateAt(index, { qty: Number(event.target.value) || 0 })}
                 min={1}
                 placeholder="1"
                 containerClassName="w-20 shrink-0"
               />
               <button
                 type="button"
-                onClick={() => removeAt(idx)}
+                onClick={() => removeAt(index)}
                 className="rounded-md p-2.5 text-danger-600 hover:bg-danger-50 shrink-0"
-                aria-label={`Hapus item tetap ${idx + 1}`}
+                aria-label={`Hapus item tetap ${index + 1}`}
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
@@ -257,8 +259,8 @@ function ChoiceSlotEditor({
   variantMenus: { id: number; name: string; variants: { id: number; label: string }[] }[]
   slotIndex: number
 }) {
-  const updateOption = (idx: number, patch: Partial<PaketChoiceOptionState>) => {
-    const next = choice.options.map((o, i) => (i === idx ? { ...o, ...patch } : o))
+  const updateOption = (index: number, patch: Partial<PaketChoiceOptionState>) => {
+    const next = choice.options.map((option, position) => (position === index ? { ...option, ...patch } : option))
     onChange({ ...choice, options: next })
   }
 
@@ -272,39 +274,45 @@ function ChoiceSlotEditor({
     })
   }
 
-  const removeOption = (idx: number) => {
+  const removeOption = (index: number) => {
     onChange({
       ...choice,
-      options: choice.options.filter((_, i) => i !== idx),
+      options: choice.options.filter((_, position) => position !== index),
     })
   }
 
   // Info varian (untuk render opsi yang di-pin ke 1 varian) + picker "muat varian".
-  const variantInfo = useMemo(() => {
-    const m = new Map<number, { menuName: string; variantLabel: string }>()
-    for (const vm of variantMenus) {
-      for (const v of vm.variants) m.set(v.id, { menuName: vm.name, variantLabel: v.label })
+  const variantById = useMemo(() => {
+    const map = new Map<number, { menuName: string; variantLabel: string }>()
+    for (const variantMenu of variantMenus) {
+      for (const variant of variantMenu.variants) {
+        map.set(variant.id, { menuName: variantMenu.name, variantLabel: variant.label })
+      }
     }
-    return m
+    return map
   }, [variantMenus])
-  const variantMenuOptions: ComboboxOption[] = variantMenus.map((m) => ({
-    value: String(m.id),
-    label: m.name,
-    helper: `${m.variants.length} varian`,
+  const variantMenuOptions: ComboboxOption[] = variantMenus.map((variantMenu) => ({
+    value: String(variantMenu.id),
+    label: variantMenu.name,
+    helper: `${variantMenu.variants.length} varian`,
   }))
 
   // "Muat varian dari menu": tambah 1 opsi per varian (di-pin via targetVariantId),
   // skip varian yang sudah ada di slot. Owner tinggal isi tambahan harga tiap varian.
   const loadVariantsFrom = (menuId: number) => {
-    const m = variantMenus.find((x) => x.id === menuId)
-    if (!m) return
+    const variantMenu = variantMenus.find((candidate) => candidate.id === menuId)
+    if (!variantMenu) {
+      return
+    }
     const existing = new Set(
-      choice.options.map((o) => o.targetVariantId).filter((x): x is number => x != null),
+      choice.options.map((option) => option.targetVariantId).filter((value): value is number => value != null),
     )
-    const newOpts: PaketChoiceOptionState[] = m.variants
-      .filter((v) => !existing.has(v.id))
-      .map((v) => ({ label: v.label, targetMenuId: m.id, targetVariantId: v.id, upcharge: 0 }))
-    if (newOpts.length > 0) onChange({ ...choice, options: [...choice.options, ...newOpts] })
+    const newOptions: PaketChoiceOptionState[] = variantMenu.variants
+      .filter((variant) => !existing.has(variant.id))
+      .map((variant) => ({ label: variant.label, targetMenuId: variantMenu.id, targetVariantId: variant.id, upcharge: 0 }))
+    if (newOptions.length > 0) {
+      onChange({ ...choice, options: [...choice.options, ...newOptions] })
+    }
   }
 
   return (
@@ -314,7 +322,7 @@ function ChoiceSlotEditor({
           label={`Pilihan ${slotIndex + 1}`}
           hideLabel
           value={choice.label}
-          onChange={(e) => onChange({ ...choice, label: e.target.value })}
+          onChange={(event) => onChange({ ...choice, label: event.target.value })}
           placeholder="Nama pilihan (mis. Pilih Minuman)"
           containerClassName="flex-1"
         />
@@ -330,44 +338,44 @@ function ChoiceSlotEditor({
 
       {choice.options.length > 0 && (
         <ul className="flex flex-col gap-2">
-          {choice.options.map((opt, idx) => (
+          {choice.options.map((option, index) => (
             <li
-              key={idx}
+              key={index}
               className="flex flex-col gap-2 rounded-md bg-neutral-50 p-2"
             >
               <div className="flex items-center gap-2">
                 <Input
                   label="Tulisan untuk customer"
                   hideLabel
-                  value={opt.label}
-                  onChange={(e) => updateOption(idx, { label: e.target.value })}
+                  value={option.label}
+                  onChange={(event) => updateOption(index, { label: event.target.value })}
                   placeholder="Tulisan customer (mis. Teh Manis)"
                   containerClassName="flex-1 min-w-0"
                 />
                 <button
                   type="button"
-                  onClick={() => removeOption(idx)}
+                  onClick={() => removeOption(index)}
                   className="rounded-md p-2 text-danger-600 hover:bg-danger-50 shrink-0"
-                  aria-label={`Hapus opsi ${idx + 1}`}
+                  aria-label={`Hapus opsi ${index + 1}`}
                 >
                   <X className="h-4 w-4" aria-hidden />
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {opt.targetVariantId != null ? (
+                {option.targetVariantId != null ? (
                   <div className="flex items-center min-w-0 text-caption text-neutral-600 rounded-md bg-white border border-neutral-200 px-2.5 py-2">
-                    Varian: {variantInfo.get(opt.targetVariantId)?.variantLabel ?? opt.label}
-                    {variantInfo.get(opt.targetVariantId)?.menuName
-                      ? ` · ${variantInfo.get(opt.targetVariantId)!.menuName}`
+                    Varian: {variantById.get(option.targetVariantId)?.variantLabel ?? option.label}
+                    {variantById.get(option.targetVariantId)?.menuName
+                      ? ` · ${variantById.get(option.targetVariantId)!.menuName}`
                       : ''}
                   </div>
                 ) : (
                   <Combobox
                     label="Kurangi stok"
                     hideLabel
-                    value={opt.targetMenuId !== null ? String(opt.targetMenuId) : ''}
-                    onValueChange={(v) =>
-                      updateOption(idx, { targetMenuId: v ? Number(v) : null })
+                    value={option.targetMenuId !== null ? String(option.targetMenuId) : ''}
+                    onValueChange={(value) =>
+                      updateOption(index, { targetMenuId: value ? Number(value) : null })
                     }
                     options={menuOptions}
                     placeholder="Kurangi stok... (kosong = info aja)"
@@ -381,9 +389,9 @@ function ChoiceSlotEditor({
                   hideLabel
                   type="number"
                   inputMode="numeric"
-                  value={opt.upcharge || ''}
-                  onChange={(e) =>
-                    updateOption(idx, { upcharge: Number(e.target.value) || 0 })
+                  value={option.upcharge || ''}
+                  onChange={(event) =>
+                    updateOption(index, { upcharge: Number(event.target.value) || 0 })
                   }
                   min={0}
                   step={1000}
@@ -411,8 +419,10 @@ function ChoiceSlotEditor({
             hideLabel
             label="Muat varian dari menu"
             value=""
-            onValueChange={(v) => {
-              if (v) loadVariantsFrom(Number(v))
+            onValueChange={(value) => {
+              if (value) {
+                loadVariantsFrom(Number(value))
+              }
             }}
             options={variantMenuOptions}
             placeholder="+ Muat varian dari menu…"
@@ -442,8 +452,8 @@ export function PaketBuilder({ value, onChange, excludeMenuName }: PaketBuilderP
   const menuOptions = useMemo<ComboboxOption[]>(
     () =>
       menus
-        .filter((m) => m.name !== excludeMenuName)
-        .map((m) => ({ value: String(m.id), label: m.name, helper: m.category })),
+        .filter((menu) => menu.name !== excludeMenuName)
+        .map((menu) => ({ value: String(menu.id), label: menu.name, helper: menu.category })),
     [menus, excludeMenuName],
   )
 
@@ -451,22 +461,22 @@ export function PaketBuilder({ value, onChange, excludeMenuName }: PaketBuilderP
   const variantMenus = useMemo(
     () =>
       menus
-        .filter((m) => m.kind === 'variant' && m.name !== excludeMenuName)
-        .map((m) => ({
-          id: m.id,
-          name: m.name,
-          variants: (m.variants ?? [])
-            .filter((v) => v.isActive !== false)
-            .map((v) => ({ id: v.id, label: v.label })),
+        .filter((menu) => menu.kind === 'variant' && menu.name !== excludeMenuName)
+        .map((menu) => ({
+          id: menu.id,
+          name: menu.name,
+          variants: (menu.variants ?? [])
+            .filter((variant) => variant.isActive !== false)
+            .map((variant) => ({ id: variant.id, label: variant.label })),
         }))
-        .filter((m) => m.variants.length > 0),
+        .filter((menu) => menu.variants.length > 0),
     [menus, excludeMenuName],
   )
 
-  const updateChoice = (idx: number, next: PaketChoiceState) => {
+  const updateChoice = (index: number, next: PaketChoiceState) => {
     onChange({
       ...value,
-      choices: value.choices.map((c, i) => (i === idx ? next : c)),
+      choices: value.choices.map((choice, position) => (position === index ? next : choice)),
     })
   }
 
@@ -477,10 +487,10 @@ export function PaketBuilder({ value, onChange, excludeMenuName }: PaketBuilderP
     })
   }
 
-  const removeChoice = (idx: number) => {
+  const removeChoice = (index: number) => {
     onChange({
       ...value,
-      choices: value.choices.filter((_, i) => i !== idx),
+      choices: value.choices.filter((_, position) => position !== index),
     })
   }
 
@@ -502,15 +512,15 @@ export function PaketBuilder({ value, onChange, excludeMenuName }: PaketBuilderP
           </p>
         </div>
 
-        {value.choices.map((c, idx) => (
+        {value.choices.map((choice, index) => (
           <ChoiceSlotEditor
-            key={idx}
-            choice={c}
-            onChange={(next) => updateChoice(idx, next)}
-            onRemove={() => removeChoice(idx)}
+            key={index}
+            choice={choice}
+            onChange={(next) => updateChoice(index, next)}
+            onRemove={() => removeChoice(index)}
             menuOptions={menuOptions}
             variantMenus={variantMenus}
-            slotIndex={idx}
+            slotIndex={index}
           />
         ))}
 

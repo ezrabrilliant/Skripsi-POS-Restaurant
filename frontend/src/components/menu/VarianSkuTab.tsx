@@ -27,7 +27,7 @@ interface VarianSkuTabProps {
   menus: Menu[]
   isLoading: boolean
   showInactive: boolean
-  onShowInactiveChange: (v: boolean) => void
+  onShowInactiveChange: (value: boolean) => void
   focusMenuId: number | null
   clearFocus: () => void
 }
@@ -40,7 +40,7 @@ export function VarianSkuTab({
   focusMenuId,
   clearFocus,
 }: VarianSkuTabProps) {
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
 
   const [categoryFilter, setCategoryFilter] = useState<string>('all')
@@ -51,39 +51,43 @@ export function VarianSkuTab({
 
   // parentMap dari SELURUH menu (induk = menu visible), lalu tampilkan yang hidden.
   const parentMap = useMemo(() => buildParentMap(menus), [menus])
-  const hidden = useMemo(() => menus.filter((m) => !m.posVisible), [menus])
+  const hidden = useMemo(() => menus.filter((menu) => !menu.posVisible), [menus])
 
   const categories = useMemo(
-    () => Array.from(new Set(hidden.map((m) => m.category))).sort(),
+    () => Array.from(new Set(hidden.map((menu) => menu.category))).sort(),
     [hidden],
   )
 
   const filtered = useMemo(() => {
-    let arr = hidden.slice()
-    if (categoryFilter !== 'all') arr = arr.filter((m) => m.category === categoryFilter)
-    const q = search.trim().toLowerCase()
-    if (q) arr = arr.filter((m) => m.name.toLowerCase().includes(q))
-    arr.sort(
-      (a, b) =>
-        a.category.localeCompare(b.category, 'id') || a.name.localeCompare(b.name, 'id'),
+    let list = hidden.slice()
+    if (categoryFilter !== 'all') {
+      list = list.filter((menu) => menu.category === categoryFilter)
+    }
+    const query = search.trim().toLowerCase()
+    if (query) {
+      list = list.filter((menu) => menu.name.toLowerCase().includes(query))
+    }
+    list.sort(
+      (menuA, menuB) =>
+        menuA.category.localeCompare(menuB.category, 'id') || menuA.name.localeCompare(menuB.name, 'id'),
     )
-    return arr
+    return list
   }, [hidden, categoryFilter, search])
 
   const categoryOptions: ComboboxOption[] = [
     { value: 'all', label: 'Semua kategori' },
-    ...categories.map((c) => ({ value: c, label: c })),
+    ...categories.map((category) => ({ value: category, label: category })),
   ]
 
   const columns: DataTableColumn<Menu>[] = [
     {
       key: 'name',
       header: 'Nama SKU',
-      cell: (m) => (
-        <div className={cn(!m.isActive && 'opacity-60')}>
-          <div className="font-medium text-neutral-900">{m.name}</div>
-          <div className="text-caption text-neutral-500 md:hidden">{m.category}</div>
-          {!m.isActive && (
+      cell: (menu) => (
+        <div className={cn(!menu.isActive && 'opacity-60')}>
+          <div className="font-medium text-neutral-900">{menu.name}</div>
+          <div className="text-caption text-neutral-500 md:hidden">{menu.category}</div>
+          {!menu.isActive && (
             <Badge tone="neutral" variant="outline" size="sm">
               Nonaktif
             </Badge>
@@ -94,8 +98,8 @@ export function VarianSkuTab({
     {
       key: 'parent',
       header: 'Induk',
-      cell: (m) => {
-        const parents = parentMap.get(m.id) ?? []
+      cell: (menu) => {
+        const parents = parentMap.get(menu.id) ?? []
         if (parents.length === 0)
           return (
             <Badge tone="warning" variant="outline" size="sm">
@@ -105,9 +109,9 @@ export function VarianSkuTab({
         return (
           <button
             type="button"
-            title={parents.map((p) => p.name).join(', ')}
-            onClick={(e) => {
-              e.stopPropagation()
+            title={parents.map((parent) => parent.name).join(', ')}
+            onClick={(event) => {
+              event.stopPropagation()
               navigate('/menu?tab=jual&focusMenuId=' + parents[0].id)
             }}
             className="text-primary-700 hover:underline text-body-sm"
@@ -121,24 +125,24 @@ export function VarianSkuTab({
       key: 'category',
       header: 'Kategori',
       hideMobile: true,
-      cell: (m) => <span className="text-neutral-700">{m.category}</span>,
+      cell: (menu) => <span className="text-neutral-700">{menu.category}</span>,
     },
     {
       key: 'stock',
       header: 'Stok',
       align: 'right',
-      cell: (m) => {
-        if (m.stockType !== 'portion' || !m.portionStock)
+      cell: (menu) => {
+        if (menu.stockType !== 'portion' || !menu.portionStock)
           return <span className="text-neutral-300">-</span>
-        const { currentQty, minStock } = m.portionStock
-        const low = currentQty <= minStock
+        const { currentQty, minStock } = menu.portionStock
+        const isLow = currentQty <= minStock
         return (
           <span
             className={cn(
               'font-semibold tabular-nums',
               currentQty <= 0
                 ? 'text-danger-700'
-                : low
+                : isLow
                   ? 'text-warning-700'
                   : 'text-neutral-900',
             )}
@@ -152,9 +156,9 @@ export function VarianSkuTab({
       key: 'cost',
       header: 'Modal',
       align: 'right',
-      cell: (m) => (
+      cell: (menu) => (
         <span className="text-neutral-700 tabular-nums">
-          {m.cost != null ? formatCurrency(m.cost) : '-'}
+          {menu.cost != null ? formatCurrency(menu.cost) : '-'}
         </span>
       ),
     },
@@ -162,34 +166,34 @@ export function VarianSkuTab({
       key: 'actions',
       header: '',
       align: 'right',
-      cell: (m) => (
+      cell: (menu) => (
         <div className="inline-flex items-center gap-1">
-          {m.stockType === 'portion' && (
+          {menu.stockType === 'portion' && (
             <Button
               variant="outline"
               size="sm"
               rightIcon={<ArrowRight className="w-4 h-4" />}
-              onClick={(e) => {
-                e.stopPropagation()
-                navigate('/stock?focusMenuId=' + m.id)
+              onClick={(event) => {
+                event.stopPropagation()
+                navigate('/stock?focusMenuId=' + menu.id)
               }}
             >
               Stok
             </Button>
           )}
           <IconButton
-            label={`Riwayat modal ${m.name}`}
+            label={`Riwayat modal ${menu.name}`}
             icon={<History />}
             variant="ghost"
             size="sm"
-            onClick={() => setHistoryMenuId(m.id)}
+            onClick={() => setHistoryMenuId(menu.id)}
           />
           <IconButton
-            label={`Edit ${m.name}`}
+            label={`Edit ${menu.name}`}
             icon={<Pencil />}
             variant="ghost"
             size="sm"
-            onClick={() => setEditingMenu(m)}
+            onClick={() => setEditingMenu(menu)}
           />
         </div>
       ),
@@ -200,8 +204,12 @@ export function VarianSkuTab({
   // filters so it becomes visible. Deps intentionally only [focusMenuId] - we read filter state
   // lazily here; adding filtered as a dep would re-fire and wipe filters as the user types.
   useEffect(() => {
-    if (focusMenuId == null) return
-    if (filtered.some((r) => r.id === focusMenuId)) return
+    if (focusMenuId == null) {
+      return
+    }
+    if (filtered.some((menu) => menu.id === focusMenuId)) {
+      return
+    }
     setSearch('')
     setCategoryFilter('all')
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -211,12 +219,16 @@ export function VarianSkuTab({
   // 2s. Re-runs when `filtered` changes (filters still resetting) until the row appears.
   // clearTimeout cleanup is correctly returned from the effect - NOT swallowed inside setTimeout.
   useEffect(() => {
-    if (focusMenuId == null) return
-    const el = document.getElementById('katalog-row-' + focusMenuId)
-    if (!el) return // not yet rendered (filters still resetting) - re-runs when `filtered` changes
-    el.scrollIntoView({ block: 'center' })
-    const t = setTimeout(clearFocus, 2000)
-    return () => clearTimeout(t)
+    if (focusMenuId == null) {
+      return
+    }
+    const element = document.getElementById('katalog-row-' + focusMenuId)
+    if (!element) {
+      return // not yet rendered (filters still resetting) - re-runs when `filtered` changes
+    }
+    element.scrollIntoView({ block: 'center' })
+    const timer = setTimeout(clearFocus, 2000)
+    return () => clearTimeout(timer)
   }, [focusMenuId, filtered, clearFocus])
 
   return (
@@ -257,10 +269,10 @@ export function VarianSkuTab({
         columns={columns}
         data={isLoading ? undefined : filtered}
         isLoading={isLoading}
-        rowKey={(m) => m.id}
-        rowId={(m) => 'katalog-row-' + m.id}
-        rowClassName={(m) =>
-          m.id === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
+        rowKey={(menu) => menu.id}
+        rowId={(menu) => 'katalog-row-' + menu.id}
+        rowClassName={(menu) =>
+          menu.id === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
         }
         emptyTitle="Belum ada SKU varian"
         emptyDescription={
@@ -268,14 +280,14 @@ export function VarianSkuTab({
             ? 'Tidak ada SKU cocok dengan filter.'
             : 'SKU tersembunyi muncul di sini saat ada menu varian/paket.'
         }
-        mobileCard={(m) => {
-          const parents = parentMap.get(m.id) ?? []
+        mobileCard={(menu) => {
+          const parents = parentMap.get(menu.id) ?? []
           return (
-            <div className={cn(!m.isActive && 'opacity-60', 'space-y-1.5')}>
+            <div className={cn(!menu.isActive && 'opacity-60', 'space-y-1.5')}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium text-neutral-900">{m.name}</p>
-                  <p className="text-caption text-neutral-500">{m.category}</p>
+                  <p className="font-medium text-neutral-900">{menu.name}</p>
+                  <p className="text-caption text-neutral-500">{menu.category}</p>
                   {/* Mobile: tampilkan nama induk penuh (jangan andalkan tooltip hover). */}
                   {parents.length > 0 ? (
                     <button
@@ -283,7 +295,7 @@ export function VarianSkuTab({
                       onClick={() => navigate('/menu?tab=jual&focusMenuId=' + parents[0].id)}
                       className="text-primary-700 hover:underline text-caption text-left"
                     >
-                      ↑ {parents.map((p) => p.name).join(', ')}
+                      ↑ {parents.map((parent) => parent.name).join(', ')}
                     </button>
                   ) : (
                     <Badge tone="warning" variant="outline" size="sm">
@@ -291,12 +303,12 @@ export function VarianSkuTab({
                     </Badge>
                   )}
                   <div className="flex flex-wrap gap-1 mt-1">
-                    {m.stockType === 'portion' && m.portionStock && (
+                    {menu.stockType === 'portion' && menu.portionStock && (
                       <Badge tone="neutral" size="sm">
-                        stok {m.portionStock.currentQty}
+                        stok {menu.portionStock.currentQty}
                       </Badge>
                     )}
-                    {!m.isActive && (
+                    {!menu.isActive && (
                       <Badge tone="neutral" variant="outline" size="sm">
                         Nonaktif
                       </Badge>
@@ -304,16 +316,16 @@ export function VarianSkuTab({
                   </div>
                 </div>
                 <p className="text-right shrink-0 text-body-sm text-neutral-700 tabular-nums">
-                  {m.cost != null ? formatCurrency(m.cost) : '-'}
+                  {menu.cost != null ? formatCurrency(menu.cost) : '-'}
                 </p>
               </div>
               <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-neutral-100">
-                {m.stockType === 'portion' && (
+                {menu.stockType === 'portion' && (
                   <Button
                     variant="outline"
                     size="sm"
                     rightIcon={<ArrowRight className="w-4 h-4" />}
-                    onClick={() => navigate('/stock?focusMenuId=' + m.id)}
+                    onClick={() => navigate('/stock?focusMenuId=' + menu.id)}
                   >
                     Stok
                   </Button>
@@ -323,14 +335,14 @@ export function VarianSkuTab({
                   icon={<History />}
                   variant="ghost"
                   size="sm"
-                  onClick={() => setHistoryMenuId(m.id)}
+                  onClick={() => setHistoryMenuId(menu.id)}
                 />
                 <IconButton
                   label="Edit"
                   icon={<Pencil />}
                   variant="ghost"
                   size="sm"
-                  onClick={() => setEditingMenu(m)}
+                  onClick={() => setEditingMenu(menu)}
                 />
               </div>
             </div>
@@ -344,7 +356,7 @@ export function VarianSkuTab({
           onClose={() => setEditingMenu(null)}
           onSuccess={() => {
             setEditingMenu(null)
-            qc.invalidateQueries({ queryKey: ['menus'] })
+            queryClient.invalidateQueries({ queryKey: ['menus'] })
           }}
         />
       )}
@@ -356,7 +368,7 @@ export function VarianSkuTab({
           onClose={() => setCreatingSku(false)}
           onSuccess={() => {
             setCreatingSku(false)
-            qc.invalidateQueries({ queryKey: ['menus'] })
+            queryClient.invalidateQueries({ queryKey: ['menus'] })
           }}
         />
       )}

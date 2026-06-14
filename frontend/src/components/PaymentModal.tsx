@@ -91,7 +91,7 @@ export default function PaymentModal({
   onSuccess,
 }: PaymentModalProps) {
   const toast = useToast()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
 
   // REV 2.6: payment methods fetched from /payment-methods master (owner-configurable).
   // Drop hardcoded PAYMENT_METHODS const. List terbatas (~6-8 entries) + jarang berubah
@@ -144,7 +144,7 @@ export default function PaymentModal({
   })
 
   const mergedFromOpen = useMemo(
-    () => openTxs.filter((t) => t.mergedIntoId === transactionId),
+    () => openTxs.filter((transaction) => transaction.mergedIntoId === transactionId),
     [openTxs, transactionId],
   )
 
@@ -154,7 +154,7 @@ export default function PaymentModal({
   const candidateTxs = useMemo(
     () =>
       openTxs.filter(
-        (t) => candidateSourceIds.includes(t.id) && t.mergedIntoId === null,
+        (transaction) => candidateSourceIds.includes(transaction.id) && transaction.mergedIntoId === null,
       ),
     [openTxs, candidateSourceIds],
   )
@@ -171,7 +171,7 @@ export default function PaymentModal({
   }, [candidateSourceIds])
 
   const selectedCandidateTxs = useMemo(
-    () => candidateTxs.filter((t) => selectedCandidates.has(t.id)),
+    () => candidateTxs.filter((transaction) => selectedCandidates.has(transaction.id)),
     [candidateTxs, selectedCandidates],
   )
   // REV 2.6: methodCode = string (code dari master). 'cash' fallback initial pakai
@@ -213,8 +213,8 @@ export default function PaymentModal({
     if (isFirstSlice) {
       return (
         transaction.subtotal +
-        mergedFromOpen.reduce((s, t) => s + t.subtotal, 0) +
-        selectedCandidateTxs.reduce((s, t) => s + t.subtotal, 0)
+        mergedFromOpen.reduce((sum, transaction) => sum + transaction.subtotal, 0) +
+        selectedCandidateTxs.reduce((sum, transaction) => sum + transaction.subtotal, 0)
       )
     }
     // After first slice: backend sudah set transaction.total aggregate-based.
@@ -232,7 +232,7 @@ export default function PaymentModal({
   )
 
   const sumPayments = useMemo(
-    () => (transaction?.payments ?? []).reduce((s, p) => s + p.amount, 0),
+    () => (transaction?.payments ?? []).reduce((sum, payment) => sum + payment.amount, 0),
     [transaction],
   )
   const sisa = Math.max(0, total - sumPayments)
@@ -258,9 +258,9 @@ export default function PaymentModal({
   const filteredMethods = useMemo<PaymentMethodView[]>(() => {
     if (!transaction) return []
     return allMethods
-      .filter((m) => m.isActive)
-      .filter((m) => (transaction.orderType === 'dineIn' ? m.allowDineIn : m.allowTakeaway))
-      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .filter((method) => method.isActive)
+      .filter((method) => (transaction.orderType === 'dineIn' ? method.allowDineIn : method.allowTakeaway))
+      .sort((methodA, methodB) => methodA.displayOrder - methodB.displayOrder)
   }, [allMethods, transaction])
 
   // Auto-pick first available method saat query resolve / orderType change.
@@ -269,14 +269,14 @@ export default function PaymentModal({
       setMethodCode(filteredMethods[0].code)
     }
     // Reset kalau current methodCode tidak ada di filteredMethods (mis. switch dineIn↔takeaway).
-    if (methodCode && filteredMethods.length > 0 && !filteredMethods.some((m) => m.code === methodCode)) {
+    if (methodCode && filteredMethods.length > 0 && !filteredMethods.some((method) => method.code === methodCode)) {
       setMethodCode(filteredMethods[0].code)
       setBank('')
     }
   }, [methodCode, filteredMethods])
 
   const selectedMethod = useMemo(
-    () => filteredMethods.find((m) => m.code === methodCode) ?? null,
+    () => filteredMethods.find((method) => method.code === methodCode) ?? null,
     [filteredMethods, methodCode],
   )
   const needsBank = selectedMethod?.requiresBank ?? false
@@ -297,36 +297,36 @@ export default function PaymentModal({
   const bankOptions = useMemo<ComboboxOption[]>(() => {
     if (!selectedMethod) return []
     return selectedMethod.banks
-      .filter((b) => b.isActive)
-      .map((b) => ({ value: b.name, label: b.name }))
+      .filter((bank) => bank.isActive)
+      .map((bank) => ({ value: bank.name, label: bank.name }))
   }, [selectedMethod])
 
   // Mutations
   const addPayMutation = useMutation({
     mutationFn: (payload: AddPaymentPayload) =>
       transactionService.addPayment(transactionId, payload),
-    onSuccess: (tx) => {
-      if (tx.status === 'paid') {
-        toast.success(`Pembayaran ${formatCurrency(tx.total)} berhasil`)
+    onSuccess: (updatedTransaction) => {
+      if (updatedTransaction.status === 'paid') {
+        toast.success(`Pembayaran ${formatCurrency(updatedTransaction.total)} berhasil`)
       } else {
         toast.success('Slice pembayaran ditambahkan')
       }
       // Invalidate Tx + dashboards + table view.
-      qc.invalidateQueries({ queryKey: ['transaction', transactionId] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'openTakeaway'] })
-      qc.invalidateQueries({ queryKey: ['cashierDashboard'] })
-      qc.invalidateQueries({ queryKey: ['ownerReport'] })
-      qc.invalidateQueries({ queryKey: ['menus', 'pos'] })
+      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'openTakeaway'] })
+      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['ownerReport'] })
+      queryClient.invalidateQueries({ queryKey: ['menus', 'pos'] })
       // Reset form fields untuk slice berikutnya (split mode).
-      if (tx.status !== 'paid') {
+      if (updatedTransaction.status !== 'paid') {
         setBank('')
         // amount akan re-default ke sisa via effect
       }
     },
-    onError: (err: Error) => toast.error(err.message || 'Gagal proses pembayaran'),
+    onError: (error: Error) => toast.error(error.message || 'Gagal proses pembayaran'),
   })
 
   const removePayMutation = useMutation({
@@ -334,9 +334,9 @@ export default function PaymentModal({
       transactionService.removePayment(transactionId, paymentId),
     onSuccess: () => {
       toast.success('Slice pembayaran dihapus')
-      qc.invalidateQueries({ queryKey: ['transaction', transactionId] })
+      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
     },
-    onError: (err: Error) => toast.error(err.message || 'Gagal hapus slice'),
+    onError: (error: Error) => toast.error(error.message || 'Gagal hapus slice'),
   })
 
   // REV 2.5: unmerge - lepas source meja dari gabungan. Hanya valid kalau target
@@ -346,12 +346,12 @@ export default function PaymentModal({
     mutationFn: (sourceId: number) => transactionService.unmerge(sourceId),
     onSuccess: () => {
       toast.success('Meja dilepas dari gabungan')
-      qc.invalidateQueries({ queryKey: ['transaction', transactionId] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-      qc.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
+      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
+      queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
     },
-    onError: (err: Error) => toast.error(err.message || 'Gagal lepas merge'),
+    onError: (error: Error) => toast.error(error.message || 'Gagal lepas merge'),
   })
 
   // Handlers
@@ -377,7 +377,7 @@ export default function PaymentModal({
       bank: finalBank,
       amount: total,
       discountAmount,
-      mergeSourceIds: selectedCandidateTxs.map((t) => t.id),
+      mergeSourceIds: selectedCandidateTxs.map((transaction) => transaction.id),
     })
   }
 
@@ -397,7 +397,7 @@ export default function PaymentModal({
       bank: finalBank,
       amount,
       discountAmount: isFirstSlice ? discountAmount : undefined,
-      mergeSourceIds: isFirstSlice ? selectedCandidateTxs.map((t) => t.id) : undefined,
+      mergeSourceIds: isFirstSlice ? selectedCandidateTxs.map((transaction) => transaction.id) : undefined,
     })
   }
 
@@ -407,10 +407,10 @@ export default function PaymentModal({
 
   const handleCombineSuccess = () => {
     setCombineOpen(false)
-    qc.invalidateQueries({ queryKey: ['transaction', transactionId] })
-    qc.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-    qc.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-    qc.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
+    queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
+    queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
+    queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
+    queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
   }
 
   // REV 2.12: generate + unduh struk PDF dari transaksi yang sudah dibayar.
@@ -428,7 +428,7 @@ export default function PaymentModal({
           }
         : null,
       taxRate: appSettings?.taxRate ?? 10,
-      paymentLabel: (code: string) => allMethods.find((m) => m.code === code)?.label ?? code,
+      paymentLabel: (code: string) => allMethods.find((method) => method.code === code)?.label ?? code,
       cashReceived: paidCashReceived ?? undefined,
     }),
     [appSettings, allMethods, paidCashReceived],
@@ -471,7 +471,7 @@ export default function PaymentModal({
     return (
       <Dialog
         open
-        onOpenChange={(o) => !o && onClose()}
+        onOpenChange={(isOpen) => !isOpen && onClose()}
         title="Pembayaran"
         size="md"
       >
@@ -486,7 +486,7 @@ export default function PaymentModal({
     return (
       <Dialog
         open
-        onOpenChange={(o) => !o && onClose()}
+        onOpenChange={(isOpen) => !isOpen && onClose()}
         title="Pembayaran"
         size="md"
       >
@@ -502,7 +502,7 @@ export default function PaymentModal({
     return (
       <Dialog
         open
-        onOpenChange={(o) => !o && onSuccess()}
+        onOpenChange={(isOpen) => !isOpen && onSuccess()}
         title={
           <span className="inline-flex items-center gap-2">
             <Check className="w-5 h-5 text-success-600" />
@@ -569,7 +569,7 @@ export default function PaymentModal({
     <>
       <Dialog
         open
-        onOpenChange={(o) => !o && onClose()}
+        onOpenChange={(isOpen) => !isOpen && onClose()}
         title={
           <span className="inline-flex items-center gap-2">
             <Receipt className="w-5 h-5 text-primary-600" />
@@ -590,13 +590,19 @@ export default function PaymentModal({
               //   - All intra-meja → "+ N pesanan" (multi-Pesanan REV 2.4)
               //   - All inter-meja → "+ N meja digabung" (Combine Tables REV 2.5)
               //   - Mixed       → "+ N tagihan digabung" (generic)
-              if (mergedFromOpen.length === 0) return null
+              if (mergedFromOpen.length === 0) {
+                return null
+              }
               const intraCount = mergedFromOpen.filter(
-                (s) => tableNumber !== null && s.tableNumber === tableNumber,
+                (source) => tableNumber !== null && source.tableNumber === tableNumber,
               ).length
               const interCount = mergedFromOpen.length - intraCount
-              if (interCount === 0) return ` · + ${intraCount} pesanan`
-              if (intraCount === 0) return ` · + ${interCount} meja digabung`
+              if (interCount === 0) {
+                return ` · + ${intraCount} pesanan`
+              }
+              if (intraCount === 0) {
+                return ` · + ${interCount} meja digabung`
+              }
               return ` · ${mergedFromOpen.length} tagihan digabung`
             })()}
           </span>
@@ -667,20 +673,26 @@ export default function PaymentModal({
               Hanya tampil saat first slice + ada candidates un-merged. */}
           {transaction && isFirstSlice && candidateTxs.length > 0 && (
             <PesananPickerPanel
-              targetTx={transaction}
+              targetTransaction={transaction}
               candidates={candidateTxs}
               selected={selectedCandidates}
               onToggle={(id) =>
-                setSelectedCandidates((prev) => {
-                  const next = new Set(prev)
-                  if (next.has(id)) next.delete(id)
-                  else next.add(id)
-                  return next
+                setSelectedCandidates((previousSelected) => {
+                  const nextSelected = new Set(previousSelected)
+                  if (nextSelected.has(id)) {
+                    nextSelected.delete(id)
+                  } else {
+                    nextSelected.add(id)
+                  }
+                  return nextSelected
                 })
               }
               onSelectAll={(all) => {
-                if (all) setSelectedCandidates(new Set(candidateTxs.map((c) => c.id)))
-                else setSelectedCandidates(new Set())
+                if (all) {
+                  setSelectedCandidates(new Set(candidateTxs.map((candidate) => candidate.id)))
+                } else {
+                  setSelectedCandidates(new Set())
+                }
               }}
               locked={submitting}
             />
@@ -746,9 +758,11 @@ export default function PaymentModal({
                   <MethodGrid
                     methods={filteredMethods}
                     selectedCode={methodCode}
-                    onChange={(m) => {
-                      setMethodCode(m.code)
-                      if (!m.requiresBank) setBank('')
+                    onChange={(method) => {
+                      setMethodCode(method.code)
+                      if (!method.requiresBank) {
+                        setBank('')
+                      }
                     }}
                   />
                   {needsBank && (
@@ -783,8 +797,8 @@ export default function PaymentModal({
                     type="number"
                     inputMode="numeric"
                     value={discountAmount || ''}
-                    onChange={(e) =>
-                      setDiscountAmount(Math.max(0, Number(e.target.value) || 0))
+                    onChange={(event) =>
+                      setDiscountAmount(Math.max(0, Number(event.target.value) || 0))
                     }
                     min={0}
                     max={aggregateSubtotal}
@@ -812,9 +826,11 @@ export default function PaymentModal({
                   <MethodGrid
                     methods={filteredMethods}
                     selectedCode={methodCode}
-                    onChange={(m) => {
-                      setMethodCode(m.code)
-                      if (!m.requiresBank) setBank('')
+                    onChange={(method) => {
+                      setMethodCode(method.code)
+                      if (!method.requiresBank) {
+                        setBank('')
+                      }
                     }}
                   />
                   {needsBank && (
@@ -841,7 +857,7 @@ export default function PaymentModal({
                       type="number"
                       inputMode="numeric"
                       value={amount || ''}
-                      onChange={(e) => setAmount(Math.max(0, Number(e.target.value) || 0))}
+                      onChange={(event) => setAmount(Math.max(0, Number(event.target.value) || 0))}
                       // HTML5 number validation: nilai valid = (value - min) / step integer.
                       // min=100 + step=100 → boundary 100, 200, ..., 20000 ✓.
                       // Sebelumnya min=1 + step=100 → boundary 1, 101, ..., 19901, 20001
@@ -884,8 +900,8 @@ export default function PaymentModal({
                     type="number"
                     inputMode="numeric"
                     value={isFirstSlice ? (discountAmount || '') : (effectiveDiscount || '')}
-                    onChange={(e) =>
-                      setDiscountAmount(Math.max(0, Number(e.target.value) || 0))
+                    onChange={(event) =>
+                      setDiscountAmount(Math.max(0, Number(event.target.value) || 0))
                     }
                     min={0}
                     max={aggregateSubtotal}
@@ -920,7 +936,7 @@ export default function PaymentModal({
           {!isPaid && step === 'review' && (
             <PaymentReview
               mode={mode}
-              items={[...transaction.items, ...mergedFromOpen.flatMap((s) => s.items), ...selectedCandidateTxs.flatMap((s) => s.items)]}
+              items={[...transaction.items, ...mergedFromOpen.flatMap((source) => source.items), ...selectedCandidateTxs.flatMap((source) => source.items)]}
               subtotal={aggregateSubtotal}
               discount={effectiveDiscount}
               base={base}
@@ -971,10 +987,10 @@ function MergedSourcesPanel({
   // mergeBills dipakai untuk dua use case, tapi UX label harus beda supaya
   // user tidak bingung ("Tagihan gabungan dari Meja 8 ke Meja 8" = misleading).
   const intraSources = sources.filter(
-    (s) => targetTableNumber !== null && s.tableNumber === targetTableNumber,
+    (source) => targetTableNumber !== null && source.tableNumber === targetTableNumber,
   )
   const interSources = sources.filter(
-    (s) => targetTableNumber === null || s.tableNumber !== targetTableNumber,
+    (source) => targetTableNumber === null || source.tableNumber !== targetTableNumber,
   )
 
   return (
@@ -983,8 +999,8 @@ function MergedSourcesPanel({
         <SourcesSection
           title={`Pesanan tambahan di meja ini (${intraSources.length})`}
           sources={intraSources}
-          rowLabel={(s) =>
-            `Pesanan tambahan${s.tableNumber === null ? ' (takeaway)' : ''}`
+          rowLabel={(source) =>
+            `Pesanan tambahan${source.tableNumber === null ? ' (takeaway)' : ''}`
           }
           unlinkHint="kembalikan jadi pesanan terpisah"
           onUnmerge={onUnmerge}
@@ -996,7 +1012,7 @@ function MergedSourcesPanel({
         <SourcesSection
           title={`Tagihan gabungan dari meja lain (${interSources.length})`}
           sources={interSources}
-          rowLabel={(s) => (s.tableNumber !== null ? `Meja ${s.tableNumber}` : 'Takeaway')}
+          rowLabel={(source) => (source.tableNumber !== null ? `Meja ${source.tableNumber}` : 'Takeaway')}
           unlinkHint={
             targetTableNumber !== null
               ? `lepas dari gabungan Meja ${targetTableNumber}`
@@ -1022,7 +1038,7 @@ function SourcesSection({
 }: {
   title: string
   sources: Transaction[]
-  rowLabel: (s: Transaction) => string
+  rowLabel: (source: Transaction) => string
   unlinkHint: string
   onUnmerge: (sourceId: number) => void
   unmerging: boolean
@@ -1039,31 +1055,31 @@ function SourcesSection({
         )}
       </div>
       <ul className="space-y-1.5">
-        {sources.map((s) => {
-          const label = rowLabel(s)
+        {sources.map((source) => {
+          const label = rowLabel(source)
           return (
             <li
-              key={s.id}
+              key={source.id}
               className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-primary-100"
             >
               <div className="flex-1 min-w-0">
                 <p className="text-body-sm font-medium text-neutral-900 inline-flex items-center gap-2">
                   {label}
                   <Badge tone="neutral" size="sm">
-                    Tx #{s.id}
+                    Tx #{source.id}
                   </Badge>
                   <span className="text-caption text-neutral-500">
-                    {s.items.length} item
+                    {source.items.length} item
                   </span>
                 </p>
               </div>
               <span className="text-body-sm font-semibold text-neutral-900 tabular-nums whitespace-nowrap">
-                {formatCurrency(s.subtotal)}
+                {formatCurrency(source.subtotal)}
               </span>
               {!locked && (
                 <button
                   type="button"
-                  onClick={() => onUnmerge(s.id)}
+                  onClick={() => onUnmerge(source.id)}
                   disabled={unmerging}
                   aria-label={`Lepas ${label} - ${unlinkHint}`}
                   title={`Lepas ${label} - ${unlinkHint}`}
@@ -1086,14 +1102,14 @@ function SourcesSection({
 }
 
 function PesananPickerPanel({
-  targetTx,
+  targetTransaction,
   candidates,
   selected,
   onToggle,
   onSelectAll,
   locked,
 }: {
-  targetTx: Transaction
+  targetTransaction: Transaction
   candidates: Transaction[]
   selected: Set<number>
   onToggle: (id: number) => void
@@ -1101,15 +1117,15 @@ function PesananPickerPanel({
   locked: boolean
 }) {
   // Sequence number per meja: sort target + candidates by createdAt asc, indexOf+1.
-  const allByTime = [targetTx, ...candidates].sort((a, b) =>
-    a.createdAt.localeCompare(b.createdAt),
+  const allByTime = [targetTransaction, ...candidates].sort((transactionA, transactionB) =>
+    transactionA.createdAt.localeCompare(transactionB.createdAt),
   )
-  const seqOf = (txId: number) =>
-    allByTime.findIndex((t) => t.id === txId) + 1
+  const seqOf = (transactionId: number) =>
+    allByTime.findIndex((transaction) => transaction.id === transactionId) + 1
 
   const allSelected =
-    candidates.length > 0 && candidates.every((c) => selected.has(c.id))
-  const noneSelected = candidates.every((c) => !selected.has(c.id))
+    candidates.length > 0 && candidates.every((candidate) => selected.has(candidate.id))
+  const noneSelected = candidates.every((candidate) => !selected.has(candidate.id))
   const selectedCount = 1 + selected.size // target always counts
   const totalCount = 1 + candidates.length
 
@@ -1130,24 +1146,27 @@ function PesananPickerPanel({
         )}
       </div>
       <ul className="space-y-1.5">
+        {/* gimana caranya agar tidak lagi mendisable target transaction, jadi boleh bebas enable/disable transaksi */}
+
+
         {/* Target row - always checked, locked. Selalu jadi penerima payment. */}
         <PesananPickerRow
-          tx={targetTx}
-          seq={seqOf(targetTx.id)}
+          transaction={targetTransaction}
+          sequence={seqOf(targetTransaction.id)}
           checked
           locked={true}
           lockReason="target pembayaran"
           onToggle={() => {}}
         />
         {/* Candidate rows - toggleable */}
-        {candidates.map((c) => (
+        {candidates.map((candidate) => (
           <PesananPickerRow
-            key={c.id}
-            tx={c}
-            seq={seqOf(c.id)}
-            checked={selected.has(c.id)}
+            key={candidate.id}
+            transaction={candidate}
+            sequence={seqOf(candidate.id)}
+            checked={selected.has(candidate.id)}
             locked={locked}
-            onToggle={() => onToggle(c.id)}
+            onToggle={() => onToggle(candidate.id)}
           />
         ))}
       </ul>
@@ -1161,15 +1180,15 @@ function PesananPickerPanel({
 }
 
 function PesananPickerRow({
-  tx,
-  seq,
+  transaction,
+  sequence,
   checked,
   locked,
   lockReason,
   onToggle,
 }: {
-  tx: Transaction
-  seq: number
+  transaction: Transaction
+  sequence: number
   checked: boolean
   locked: boolean
   lockReason?: string
@@ -1207,12 +1226,12 @@ function PesananPickerRow({
         </span>
         <div className="flex-1 min-w-0">
           <p className="text-body-sm font-medium text-neutral-900 inline-flex items-center gap-2 flex-wrap">
-            Pesanan #{seq}
+            Pesanan #{sequence}
             <Badge tone="neutral" size="sm">
-              Tx #{tx.id}
+              Tx #{transaction.id}
             </Badge>
             <span className="text-caption text-neutral-500">
-              {tx.items.length} item
+              {transaction.items.length} item
             </span>
           </p>
           {lockReason && (
@@ -1220,29 +1239,29 @@ function PesananPickerRow({
           )}
         </div>
         <span className="text-body-sm font-semibold text-neutral-900 tabular-nums whitespace-nowrap">
-          {formatCurrency(tx.subtotal)}
+          {formatCurrency(transaction.subtotal)}
         </span>
       </button>
     </li>
   )
 }
 
-function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (nextMode: Mode) => void }) {
   return (
     <div
       role="radiogroup"
       aria-label="Mode pembayaran"
       className="inline-flex rounded-lg border border-neutral-300 bg-white p-0.5"
     >
-      {(['single', 'split'] as const).map((m) => {
-        const active = mode === m
+      {(['single', 'split'] as const).map((modeOption) => {
+        const active = mode === modeOption
         return (
           <button
-            key={m}
+            key={modeOption}
             type="button"
             role="radio"
             aria-checked={active}
-            onClick={() => onChange(m)}
+            onClick={() => onChange(modeOption)}
             className={cn(
               'min-h-[36px] px-3 rounded-md text-body-sm font-medium transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40',
@@ -1251,7 +1270,7 @@ function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => voi
                 : 'text-neutral-600 hover:bg-neutral-50',
             )}
           >
-            {m === 'single' ? 'Bayar Penuh' : 'Bayar Sebagian'}
+            {modeOption === 'single' ? 'Bayar Penuh' : 'Bayar Sebagian'}
           </button>
         )
       })}
@@ -1267,7 +1286,7 @@ function MethodGrid({
   /** REV 2.6: filtered list dari /payment-methods master (isActive + allowDineIn/Takeaway). */
   methods: PaymentMethodView[]
   selectedCode: string
-  onChange: (m: PaymentMethodView) => void
+  onChange: (method: PaymentMethodView) => void
 }) {
   if (methods.length === 0) {
     return (
@@ -1280,15 +1299,15 @@ function MethodGrid({
     <div>
       <p className="text-label text-neutral-700 mb-2">Metode Pembayaran</p>
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-        {methods.map((m) => {
-          const Icon = resolveIcon(m.iconName)
-          const active = selectedCode === m.code
+        {methods.map((method) => {
+          const Icon = resolveIcon(method.iconName)
+          const active = selectedCode === method.code
           // Gunakan colorHex dari master untuk accent ring + icon tint kalau active.
           return (
             <button
-              key={m.code}
+              key={method.code}
               type="button"
-              onClick={() => onChange(m)}
+              onClick={() => onChange(method)}
               aria-pressed={active}
               className={cn(
                 'min-h-[72px] py-3 px-2 rounded-lg border text-body-sm font-medium transition-colors',
@@ -1300,15 +1319,15 @@ function MethodGrid({
               )}
               style={
                 active
-                  ? { backgroundColor: `${m.colorHex}15`, borderColor: m.colorHex }
+                  ? { backgroundColor: `${method.colorHex}15`, borderColor: method.colorHex }
                   : undefined
               }
             >
               <Icon
                 className={cn('w-5 h-5', !active && 'text-neutral-500')}
-                style={active ? { color: m.colorHex } : undefined}
+                style={active ? { color: method.colorHex } : undefined}
               />
-              <span className="leading-tight text-center">{m.label}</span>
+              <span className="leading-tight text-center">{method.label}</span>
             </button>
           )
         })}
@@ -1337,8 +1356,8 @@ function PaymentSlicesList({
         Riwayat pembayaran ({slices.length})
       </p>
       <div className="space-y-2">
-        {slices.map((slice, idx) => {
-          const meta = methods.find((m) => m.code === slice.method)
+        {slices.map((slice, index) => {
+          const meta = methods.find((method) => method.code === slice.method)
           const Icon = resolveIcon(meta?.iconName ?? 'CreditCard')
           const label = meta?.label ?? slice.method
           return (
@@ -1351,7 +1370,7 @@ function PaymentSlicesList({
               </span>
               <div className="flex-1 min-w-0">
                 <p className="text-body-sm font-medium text-neutral-900 inline-flex items-center gap-2">
-                  #{idx + 1} · {label}
+                  #{index + 1} · {label}
                   {slice.bank && (
                     <Badge tone="neutral" size="sm">
                       {slice.bank}
@@ -1370,7 +1389,7 @@ function PaymentSlicesList({
                   type="button"
                   onClick={() => onRemove(slice.id)}
                   disabled={removing}
-                  aria-label={`Hapus pembayaran #${idx + 1}`}
+                  aria-label={`Hapus pembayaran #${index + 1}`}
                   className={cn(
                     'h-8 w-8 inline-flex items-center justify-center rounded-md text-danger-600 transition-colors',
                     'hover:bg-danger-50 active:bg-danger-100',
@@ -1398,18 +1417,18 @@ function CashTenderInput({
 }: {
   amountToCharge: number
   value: number
-  onChange: (n: number) => void
+  onChange: (value: number) => void
   shortError: boolean
   changeDue: number
 }) {
   // Saran cepat: uang pas + pembulatan ke atas (5k/10k/20k/50k/100k) yang > tagihan.
   const presets = Array.from(
     new Set(
-      [amountToCharge, ...[5000, 10000, 20000, 50000, 100000].map((stepv) => Math.ceil(amountToCharge / stepv) * stepv)]
-        .filter((v) => v >= amountToCharge),
+      [amountToCharge, ...[5000, 10000, 20000, 50000, 100000].map((denomination) => Math.ceil(amountToCharge / denomination) * denomination)]
+        .filter((value) => value >= amountToCharge),
     ),
   )
-    .sort((a, b) => a - b)
+    .sort((amountA, amountB) => amountA - amountB)
     .slice(0, 4)
   return (
     <div className="space-y-2">
@@ -1418,26 +1437,26 @@ function CashTenderInput({
         type="number"
         inputMode="numeric"
         value={value || ''}
-        onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
+        onChange={(event) => onChange(Math.max(0, Number(event.target.value) || 0))}
         min={0}
         step={100}
         placeholder="0"
         error={shortError ? `Kurang dari tagihan (${formatCurrency(amountToCharge)})` : undefined}
       />
       <div className="flex flex-wrap gap-1.5">
-        {presets.map((p) => (
+        {presets.map((preset) => (
           <button
-            key={p}
+            key={preset}
             type="button"
-            onClick={() => onChange(p)}
+            onClick={() => onChange(preset)}
             className={cn(
               'min-h-[36px] px-3 rounded-lg border text-body-sm font-medium tabular-nums transition-colors',
-              value === p
+              value === preset
                 ? 'border-primary-500 bg-primary-50 text-primary-800'
                 : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50',
             )}
           >
-            {p === amountToCharge ? 'Uang pas' : formatCurrency(p)}
+            {preset === amountToCharge ? 'Uang pas' : formatCurrency(preset)}
           </button>
         ))}
       </div>
@@ -1486,13 +1505,13 @@ function PaymentReview({
       <p className="text-label text-neutral-700">Periksa rincian sebelum konfirmasi</p>
       <div className="rounded-xl border border-neutral-200 divide-y divide-neutral-100">
         <ul className="p-3 space-y-1.5 max-h-44 overflow-y-auto">
-          {items.map((it, i) => (
-            <li key={i} className="flex items-baseline justify-between gap-2 text-body-sm tabular-nums">
+          {items.map((item, index) => (
+            <li key={index} className="flex items-baseline justify-between gap-2 text-body-sm tabular-nums">
               <span className="min-w-0 truncate">
-                {it.qty}× {it.menuName}
-                {it.variantLabel ? <span className="text-neutral-500"> · {it.variantLabel}</span> : null}
+                {item.qty}× {item.menuName}
+                {item.variantLabel ? <span className="text-neutral-500"> · {item.variantLabel}</span> : null}
               </span>
-              <span className="whitespace-nowrap text-neutral-700">{formatCurrency(it.subtotal)}</span>
+              <span className="whitespace-nowrap text-neutral-700">{formatCurrency(item.subtotal)}</span>
             </li>
           ))}
         </ul>

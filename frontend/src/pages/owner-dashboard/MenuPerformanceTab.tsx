@@ -1,4 +1,4 @@
-// MenuPerformanceTab REV 2.13 - tab "Menu" dashboard owner.
+// MenuPerformanceTab REV 2.13 - tab "Menu" dashboard ownerow.
 // Menu Terlaris (tabel: qty/omzet/laba/margin) + Penjualan per Kategori (bar + tabel).
 // Owner-only (laba/margin dari unitCost). Fetch GET /dashboard/owner/menu-performance.
 import { useQuery } from '@tanstack/react-query'
@@ -15,8 +15,8 @@ import { Badge, Skeleton, EmptyState, DataTable, type DataTableColumn } from '@/
 // Palet hex untuk bar chart kategori (recharts butuh fill hex, bukan class Tailwind).
 const CAT_COLORS = ['#2f7d5b', '#c2761b', '#2563eb', '#7c3aed', '#dc2626', '#0891b2', '#65a30d', '#db2777']
 
-const pctText = (n: number) => `${n.toFixed(0)}%`
-const profitClass = (n: number) => (n < 0 ? 'text-danger-700' : 'text-success-700')
+const pctText = (percent: number) => `${percent.toFixed(0)}%`
+const profitClass = (profit: number) => (profit < 0 ? 'text-danger-700' : 'text-success-700')
 
 export default function MenuPerformanceTab({
   period,
@@ -40,32 +40,32 @@ export default function MenuPerformanceTab({
     )
   }
 
-  const catChart = (data?.byCategory ?? []).map((c) => ({ category: c.category, omzet: c.revenue }))
+  const catChart = (data?.byCategory ?? []).map((categoryRow) => ({ category: categoryRow.category, omzet: categoryRow.revenue }))
 
   const menuColumns: DataTableColumn<MenuPerfRow>[] = [
-    { key: 'rank', header: '#', className: 'w-8', cell: (_r, i) => <span className="text-neutral-400 tabular-nums">{i + 1}</span> },
-    { key: 'name', header: 'Menu', cell: (r) => <span className="font-medium text-neutral-900">{r.name}</span> },
+    { key: 'rank', header: '#', className: 'w-8', cell: (_row, index) => <span className="text-neutral-400 tabular-nums">{index + 1}</span> },
+    { key: 'name', header: 'Menu', cell: (row) => <span className="font-medium text-neutral-900">{row.name}</span> },
     {
       key: 'category',
       header: 'Kategori',
       hideMobile: true,
-      cell: (r) => (
+      cell: (row) => (
         <Badge tone="neutral" variant="soft" size="sm">
-          {r.category}
+          {row.category}
         </Badge>
       ),
     },
-    { key: 'qtySold', header: 'Terjual', align: 'right', cell: (r) => <span className="tabular-nums">{r.qtySold}</span> },
-    { key: 'revenue', header: 'Omzet', align: 'right', cell: (r) => <span className="tabular-nums">{formatCurrency(r.revenue)}</span> },
-    { key: 'profit', header: 'Laba', align: 'right', cell: (r) => <span className={`tabular-nums font-medium ${profitClass(r.profit)}`}>{formatCurrency(r.profit)}</span> },
-    { key: 'marginPct', header: 'Margin', align: 'right', cell: (r) => <span className="tabular-nums text-neutral-600">{pctText(r.marginPct)}</span> },
+    { key: 'qtySold', header: 'Terjual', align: 'right', cell: (row) => <span className="tabular-nums">{row.qtySold}</span> },
+    { key: 'revenue', header: 'Omzet', align: 'right', cell: (row) => <span className="tabular-nums">{formatCurrency(row.revenue)}</span> },
+    { key: 'profit', header: 'Laba', align: 'right', cell: (row) => <span className={`tabular-nums font-medium ${profitClass(row.profit)}`}>{formatCurrency(row.profit)}</span> },
+    { key: 'marginPct', header: 'Margin', align: 'right', cell: (row) => <span className="tabular-nums text-neutral-600">{pctText(row.marginPct)}</span> },
   ]
 
   const catColumns: DataTableColumn<CategoryPerfRow>[] = [
-    { key: 'category', header: 'Kategori', cell: (r) => <span className="font-medium text-neutral-900">{r.category}</span> },
-    { key: 'qtySold', header: 'Terjual', align: 'right', cell: (r) => <span className="tabular-nums">{r.qtySold}</span> },
-    { key: 'revenue', header: 'Omzet', align: 'right', cell: (r) => <span className="tabular-nums">{formatCurrency(r.revenue)}</span> },
-    { key: 'profit', header: 'Laba', align: 'right', cell: (r) => <span className={`tabular-nums font-medium ${profitClass(r.profit)}`}>{formatCurrency(r.profit)}</span> },
+    { key: 'category', header: 'Kategori', cell: (row) => <span className="font-medium text-neutral-900">{row.category}</span> },
+    { key: 'qtySold', header: 'Terjual', align: 'right', cell: (row) => <span className="tabular-nums">{row.qtySold}</span> },
+    { key: 'revenue', header: 'Omzet', align: 'right', cell: (row) => <span className="tabular-nums">{formatCurrency(row.revenue)}</span> },
+    { key: 'profit', header: 'Laba', align: 'right', cell: (row) => <span className={`tabular-nums font-medium ${profitClass(row.profit)}`}>{formatCurrency(row.profit)}</span> },
   ]
 
   const topMenusData = preview ? (data?.topMenus ?? []).slice(0, 5) : data?.topMenus
@@ -86,23 +86,23 @@ export default function MenuPerformanceTab({
           <DataTable
             columns={menuColumns}
             data={topMenusData}
-            rowKey={(r) => r.menuId}
+            rowKey={(row) => row.menuId}
             emptyTitle="Belum ada penjualan menu"
             emptyDescription="Data muncul setelah ada transaksi dibayar di periode ini."
-            mobileCard={(r, i) => (
+            mobileCard={(row, index) => (
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-medium text-neutral-900 truncate">
-                    <span className="text-neutral-400 mr-1">{i + 1}.</span>
-                    {r.name}
+                    <span className="text-neutral-400 mr-1">{index + 1}.</span>
+                    {row.name}
                   </p>
                   <p className="text-caption text-neutral-500">
-                    {r.qtySold} terjual · {r.category} · margin {pctText(r.marginPct)}
+                    {row.qtySold} terjual · {row.category} · margin {pctText(row.marginPct)}
                   </p>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="text-body-sm font-semibold text-neutral-900 tabular-nums">{formatCurrency(r.revenue)}</p>
-                  <p className={`text-caption tabular-nums ${profitClass(r.profit)}`}>laba {formatCurrency(r.profit)}</p>
+                  <p className="text-body-sm font-semibold text-neutral-900 tabular-nums">{formatCurrency(row.revenue)}</p>
+                  <p className={`text-caption tabular-nums ${profitClass(row.profit)}`}>laba {formatCurrency(row.profit)}</p>
                 </div>
               </div>
             )}
@@ -135,18 +135,18 @@ export default function MenuPerformanceTab({
                   <ChartTooltip
                     cursor={{ fill: '#f4f4f3' }}
                     contentStyle={{ borderRadius: '8px', border: '1px solid #d1d8d3', fontSize: '12px' }}
-                    formatter={(v) => formatCurrency(Number(v) || 0)}
+                    formatter={(value) => formatCurrency(Number(value) || 0)}
                     labelStyle={{ color: '#1a201c', fontWeight: 600 }}
                   />
                   <Bar dataKey="omzet" radius={[0, 6, 6, 0]} barSize={20}>
-                    {catChart.map((_d, i) => (
-                      <Cell key={i} fill={CAT_COLORS[i % CAT_COLORS.length]} />
+                    {catChart.map((_data, index) => (
+                      <Cell key={index} fill={CAT_COLORS[index % CAT_COLORS.length]} />
                     ))}
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <DataTable columns={catColumns} data={data?.byCategory} rowKey={(r) => r.category} />
+            <DataTable columns={catColumns} data={data?.byCategory} rowKey={(row) => row.category} />
           </div>
         )}
       </div>

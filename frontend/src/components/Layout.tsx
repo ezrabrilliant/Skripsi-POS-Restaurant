@@ -44,7 +44,7 @@ interface NavItem {
 const NAV_BY_ROLE: Record<UserRole, NavItem[]> = {
   owner: [
     { to: '/dashboard',  icon: Home,             label: 'Beranda' },
-    { to: '/pos',        icon: LayoutGrid,       label: 'Kasir' },
+    { to: '/pos',        icon: LayoutGrid,       label: 'Transaksi' },
     { to: '/tables',     icon: Grid3X3,          label: 'Meja' },
     { to: '/history',    icon: ClipboardList,    label: 'Riwayat' },
     { to: '/laporan',    icon: BarChart3,        label: 'Laporan' },
@@ -57,7 +57,7 @@ const NAV_BY_ROLE: Record<UserRole, NavItem[]> = {
   ],
   cashier: [
     { to: '/dashboard',  icon: Home,             label: 'Beranda' },
-    { to: '/pos',        icon: LayoutGrid,       label: 'Kasir' },
+    { to: '/pos',        icon: LayoutGrid,       label: 'Transaksi' },
     { to: '/tables',     icon: Grid3X3,          label: 'Meja' },
     { to: '/history',    icon: ClipboardList,    label: 'Riwayat' },
     { to: '/settlement', icon: Calculator,       label: 'Tutup Kasir' },
@@ -65,7 +65,7 @@ const NAV_BY_ROLE: Record<UserRole, NavItem[]> = {
   ],
   waiter: [
     { to: '/dashboard',  icon: Home,             label: 'Beranda' },
-    { to: '/pos',        icon: LayoutGrid,       label: 'Kasir' },
+    { to: '/pos',        icon: LayoutGrid,       label: 'Transaksi' },
     { to: '/tables',     icon: Grid3X3,          label: 'Meja' },
     { to: '/stock',      icon: Package,          label: 'Stok' },
   ],

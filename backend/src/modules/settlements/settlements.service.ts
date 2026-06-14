@@ -274,30 +274,47 @@ export async function previewSettlement(businessDate: Date): Promise<SettlementP
 
   const closer = shiftsThatDay[0]!;
 
-  const [systemRows, bankBreakdown, existing] = await Promise.all([
+  const [systemRows, bankBreakdown, existing, openingCashTotal] = await Promise.all([
     computeSystemTotals(businessDate),
     computeBankBreakdown(businessDate),
     prisma.settlement.findFirst({ where: { date: businessDate }, select: { id: true } }),
+    // Modal hari itu = modal shift terakhir yang dibuka (single value, bukan dijumlah).
+    dayOpeningCash(businessDate),
   ]);
 
-  const metaMap = await lookupMethodsMeta(systemRows.map((r) => r.methodCode));
+  // Modal awal (tunai) selalu perlu direkonsiliasi walau hari itu tidak ada penjualan
+  // tunai: laci fisik tetap berisi modal itu. Pastikan baris 'cash' muncul (system 0)
+  // supaya kasir tetap menghitung & menyetor modalnya, dan modal tidak hilang dari rekap.
+  const codesForMeta = systemRows.map((r) => r.methodCode);
+  const needSyntheticCash =
+    openingCashTotal > 0 && !codesForMeta.includes('cash');
+  if (needSyntheticCash) codesForMeta.push('cash');
 
-  const system: SettlementSystemEntry[] = systemRows
-    .map((r) => {
-      const meta = metaMap.get(r.methodCode) ?? fallbackMeta(r.methodCode);
-      return {
-        paymentMethodCode: r.methodCode,
-        methodLabel: meta.label,
-        colorHex: meta.colorHex,
-        total: r.total,
-      };
-    })
-    .sort((a, b) => a.paymentMethodCode.localeCompare(b.paymentMethodCode));
+  const metaMap = await lookupMethodsMeta(codesForMeta);
+
+  const system: SettlementSystemEntry[] = systemRows.map((r) => {
+    const meta = metaMap.get(r.methodCode) ?? fallbackMeta(r.methodCode);
+    return {
+      paymentMethodCode: r.methodCode,
+      methodLabel: meta.label,
+      colorHex: meta.colorHex,
+      total: r.total,
+    };
+  });
+
+  if (needSyntheticCash) {
+    const cashMeta = metaMap.get('cash') ?? fallbackMeta('cash');
+    system.push({
+      paymentMethodCode: 'cash',
+      methodLabel: cashMeta.label,
+      colorHex: cashMeta.colorHex,
+      total: 0,
+    });
+  }
+
+  system.sort((a, b) => a.paymentMethodCode.localeCompare(b.paymentMethodCode));
 
   const totalSystem = system.reduce((s, e) => s + e.total, 0);
-
-  // Modal hari itu = modal shift terakhir yang dibuka (single value, bukan dijumlah).
-  const openingCashTotal = await dayOpeningCash(businessDate);
 
   return {
     shiftId: closer.id,
@@ -385,6 +402,11 @@ export async function createSettlement(
   // Build child rows: union dari counts keys + system keys.
   // Setiap method yang punya counted OR system masuk ke child table.
   const allCodes = new Set<string>([...countCodes, ...systemMap.keys()]);
+
+  // Modal awal (tunai) selalu direkonsiliasi: pastikan baris 'cash' tersimpan walau
+  // tak ada penjualan tunai, supaya modal masuk totalExpected rekap (lihat preview).
+  const openingCashTotal = await dayOpeningCash(businessDate);
+  if (openingCashTotal > 0) allCodes.add('cash');
   const childRows = Array.from(allCodes).map((code) => ({
     paymentMethodCode: code,
     counted: input.counts[code] ?? 0,

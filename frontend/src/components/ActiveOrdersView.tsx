@@ -362,11 +362,6 @@ function PesananItem({
             onClick={() => onUpdateQty(item.qty + 1)}
             disabled={busy}
           />
-          {item.qty <= 1 && (
-            <span className="text-caption text-neutral-400 ml-2">
-              (min 1 - hapus item kalau mau 0)
-            </span>
-          )}
         </div>
       )}
     </div>

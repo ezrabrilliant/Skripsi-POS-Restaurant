@@ -61,7 +61,7 @@ export default function UsersPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
       closeModal()
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const updateMutation = useMutation({
@@ -73,7 +73,7 @@ export default function UsersPage() {
       if (updated.id === currentUser?.id) setUser(updated)
       closeModal()
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const deleteMutation = useMutation({
@@ -82,7 +82,7 @@ export default function UsersPage() {
       toast.success('User dinonaktifkan')
       queryClient.invalidateQueries({ queryKey: ['users'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const openCreateModal = () => {
@@ -103,8 +103,8 @@ export default function UsersPage() {
     setFormData(initialFormData)
   }
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
     // Backend wajib PIN tepat 6 digit (^\d{6}$). Create: wajib. Edit: boleh
     // kosong (tidak diubah), tapi kalau diisi wajib 6 digit.
     if (!editingUser && formData.pin.length !== 6) {
@@ -133,18 +133,20 @@ export default function UsersPage() {
       toast.error('Tidak dapat menonaktifkan akun sendiri')
       return
     }
-    const ok = await confirm({
+    const confirmed = await confirm({
       title: `Nonaktifkan user "${user.name}"?`,
       description: 'Akun dinonaktifkan (tidak bisa login). Bisa diaktifkan lagi nanti lewat Edit.',
       confirmText: 'Ya, Nonaktifkan',
       tone: 'danger',
     })
-    if (!ok) return
+    if (!confirmed) {
+      return
+    }
     deleteMutation.mutate(user.id)
   }
 
-  const owners = users.filter((u: UserType) => u.role === 'owner')
-  const staff = users.filter((u: UserType) => u.role === 'cashier' || u.role === 'waiter')
+  const owners = users.filter((user: UserType) => user.role === 'owner')
+  const staff = users.filter((user: UserType) => user.role === 'cashier' || user.role === 'waiter')
   const isSelfEdit = editingUser?.id === currentUser?.id
 
   return (
@@ -196,7 +198,7 @@ export default function UsersPage() {
         {isModalOpen && (
           <Dialog
             open
-            onOpenChange={(o) => !o && closeModal()}
+            onOpenChange={(isOpen) => !isOpen && closeModal()}
             title={editingUser ? 'Edit User' : 'Tambah User Baru'}
             description={
               editingUser?.id === currentUser?.id
@@ -222,7 +224,7 @@ export default function UsersPage() {
                 label="Nama"
                 type="text"
                 value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                onChange={(event) => setFormData({ ...formData, name: event.target.value })}
                 required
                 autoFocus
               />
@@ -231,8 +233,8 @@ export default function UsersPage() {
                 type="password"
                 inputMode="numeric"
                 value={formData.pin}
-                onChange={(e) =>
-                  setFormData({ ...formData, pin: e.target.value.replace(/\D/g, '').slice(0, 6) })
+                onChange={(event) =>
+                  setFormData({ ...formData, pin: event.target.value.replace(/\D/g, '').slice(0, 6) })
                 }
                 required={!editingUser}
                 maxLength={6}
@@ -241,7 +243,7 @@ export default function UsersPage() {
               <Combobox
                 label="Role"
                 value={formData.role}
-                onValueChange={(v) => setFormData({ ...formData, role: v as UserRole })}
+                onValueChange={(value) => setFormData({ ...formData, role: value as UserRole })}
                 options={ROLE_OPTIONS}
                 disabled={isSelfEdit}
                 helper={isSelfEdit ? 'Tidak dapat mengubah role sendiri' : undefined}
@@ -251,7 +253,7 @@ export default function UsersPage() {
                 <Checkbox
                   label="Akun aktif (bisa login & dipakai)"
                   checked={formData.isActive}
-                  onCheckedChange={(c) => setFormData({ ...formData, isActive: c })}
+                  onCheckedChange={(checked) => setFormData({ ...formData, isActive: checked })}
                 />
               )}
             </form>
@@ -292,13 +294,13 @@ function UserGroup({
         {users.length === 0 ? (
           <EmptyState title={emptyMessage ?? 'Belum ada user'} compact />
         ) : (
-          users.map((u) => (
+          users.map((user) => (
             <UserCard
-              key={u.id}
-              user={u}
-              isCurrent={u.id === currentUserId}
-              onEdit={() => onEdit(u)}
-              onDelete={() => onDelete(u)}
+              key={user.id}
+              user={user}
+              isCurrent={user.id === currentUserId}
+              onEdit={() => onEdit(user)}
+              onDelete={() => onDelete(user)}
             />
           ))
         )}

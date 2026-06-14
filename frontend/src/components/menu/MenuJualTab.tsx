@@ -71,13 +71,13 @@ function MenuThumb({ menu }: { menu: Menu }) {
 
 /** Induk varian/paket: harga & modal beragam per-jenis → laba dilihat per-SKU dan
  * modal ditampilkan sebagai rentang. Pembeda dari menu simple (harga+modal tunggal). */
-const isParentMenu = (m: Menu) => m.kind === 'variant' || m.kind === 'paket'
+const isParentMenu = (menu: Menu) => menu.kind === 'variant' || menu.kind === 'paket'
 
 interface MenuJualTabProps {
   menus: Menu[]
   isLoading: boolean
   showInactive: boolean
-  onShowInactiveChange: (v: boolean) => void
+  onShowInactiveChange: (value: boolean) => void
   focusMenuId: number | null
   clearFocus: () => void
 }
@@ -90,7 +90,7 @@ export function MenuJualTab({
   focusMenuId,
   clearFocus,
 }: MenuJualTabProps) {
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
   const isMobile = useIsMobile()
@@ -108,87 +108,105 @@ export function MenuJualTab({
   const [historyMenuId, setHistoryMenuId] = useState<number | null>(null)
 
   // "Menu Jual" hanya menu jual (posVisible=true). SKU tersembunyi ada di tab Varian SKU.
-  const visibleMenus = useMemo(() => menus.filter((m) => m.posVisible), [menus])
+  const visibleMenus = useMemo(() => menus.filter((menu) => menu.posVisible), [menus])
 
   // Resolve anak SKU dari FK (kebalikan buildParentMap). menusById untuk lookup Menu lengkap.
   const childrenMap = useMemo(() => buildChildrenMap(menus), [menus])
   const menusById = useMemo(() => {
     const map = new Map<number, Menu>()
-    for (const m of menus) map.set(m.id, m)
+    for (const menu of menus) {
+      map.set(menu.id, menu)
+    }
     return map
   }, [menus])
 
   const categories = useMemo(() => {
-    const set = new Set(visibleMenus.map((m) => m.category))
+    const set = new Set(visibleMenus.map((menu) => menu.category))
     return Array.from(set).sort()
   }, [visibleMenus])
 
   const typeCounts = useMemo(() => {
-    const c: Record<StockType, number> = { portion: 0, linked: 0, nonStock: 0 }
-    for (const m of visibleMenus) c[m.stockType]++
-    return c
+    const counts: Record<StockType, number> = { portion: 0, linked: 0, nonStock: 0 }
+    for (const menu of visibleMenus) {
+      counts[menu.stockType]++
+    }
+    return counts
   }, [visibleMenus])
 
-  const setSort = (k: MenuSortKey) => {
-    if (k === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
-    else {
-      setSortKey(k)
+  const setSort = (nextSortKey: MenuSortKey) => {
+    if (nextSortKey === sortKey) {
+      setSortDir((direction) => (direction === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(nextSortKey)
       setSortDir('asc')
     }
   }
-  const toggleType = (t: StockType) => setTypes((prev) => toggleStockType(prev, t))
+  const toggleType = (stockType: StockType) =>
+    setTypes((previousTypes) => toggleStockType(previousTypes, stockType))
 
   const filtered = useMemo(() => {
-    let arr = visibleMenus.slice()
-    if (categoryFilter !== 'all') arr = arr.filter((m) => m.category === categoryFilter)
-    arr = arr.filter((m) => types.has(m.stockType))
-    const q = search.trim().toLowerCase()
-    if (q) arr = arr.filter((m) => m.name.toLowerCase().includes(q))
-    const dir = sortDir === 'asc' ? 1 : -1
-    const byName = (a: Menu, b: Menu) => a.name.localeCompare(b.name, 'id')
-    arr.sort((a, b) => {
-      let p = 0
-      if (sortKey === 'name') p = byName(a, b)
-      else if (sortKey === 'price') p = Number(a.price) - Number(b.price)
-      else p = a.category.localeCompare(b.category, 'id')
-      if (p !== 0) return p * dir
-      return byName(a, b)
+    let list = visibleMenus.slice()
+    if (categoryFilter !== 'all') {
+      list = list.filter((menu) => menu.category === categoryFilter)
+    }
+    list = list.filter((menu) => types.has(menu.stockType))
+    const query = search.trim().toLowerCase()
+    if (query) {
+      list = list.filter((menu) => menu.name.toLowerCase().includes(query))
+    }
+    const direction = sortDir === 'asc' ? 1 : -1
+    const byName = (menuA: Menu, menuB: Menu) => menuA.name.localeCompare(menuB.name, 'id')
+    list.sort((menuA, menuB) => {
+      let comparison = 0
+      if (sortKey === 'name') {
+        comparison = byName(menuA, menuB)
+      } else if (sortKey === 'price') {
+        comparison = Number(menuA.price) - Number(menuB.price)
+      } else {
+        comparison = menuA.category.localeCompare(menuB.category, 'id')
+      }
+      if (comparison !== 0) {
+        return comparison * direction
+      }
+      return byName(menuA, menuB)
     })
-    return arr
+    return list
   }, [visibleMenus, categoryFilter, types, search, sortKey, sortDir])
 
   const deactivate = useMutation({
     mutationFn: (id: number) => menuService.deactivate(id),
     onSuccess: () => {
       toast.success('Menu dinonaktifkan')
-      qc.invalidateQueries({ queryKey: ['menus'] })
+      queryClient.invalidateQueries({ queryKey: ['menus'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const reactivate = useMutation({
     mutationFn: (id: number) => menuService.reactivate(id),
     onSuccess: () => {
       toast.success('Menu diaktifkan kembali')
-      qc.invalidateQueries({ queryKey: ['menus'] })
+      queryClient.invalidateQueries({ queryKey: ['menus'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
-  const handleDeactivate = async (m: Menu) => {
-    const ok = await confirm({
-      title: `Nonaktifkan "${m.name}"?`,
+  const handleDeactivate = async (menu: Menu) => {
+    const confirmed = await confirm({
+      title: `Nonaktifkan "${menu.name}"?`,
       description: 'Menu tidak akan tampil di POS sampai diaktifkan kembali.',
       confirmText: 'Ya, Nonaktifkan',
       tone: 'danger',
     })
-    if (!ok) return
-    deactivate.mutate(m.id)
+    if (!confirmed) {
+      return
+    }
+    deactivate.mutate(menu.id)
   }
 
   const categoryOptions: ComboboxOption[] = [
     { value: 'all', label: 'Semua kategori' },
-    ...categories.map((c) => ({ value: c, label: c })),
+    ...categories.map((category) => ({ value: category, label: category })),
   ]
 
   const columns: DataTableColumn<Menu>[] = [
@@ -202,25 +220,25 @@ export function MenuJualTab({
           onSort={() => setSort('name')}
         />
       ),
-      cell: (m) => (
+      cell: (menu) => (
         <div className="flex items-center gap-3">
-          <MenuThumb menu={m} />
-          <div className={cn('min-w-0', !m.isActive && 'opacity-60')}>
-            <div className="font-medium text-neutral-900">{m.name}</div>
-            <div className="text-caption text-neutral-500 md:hidden">{m.category}</div>
+          <MenuThumb menu={menu} />
+          <div className={cn('min-w-0', !menu.isActive && 'opacity-60')}>
+            <div className="font-medium text-neutral-900">{menu.name}</div>
+            <div className="text-caption text-neutral-500 md:hidden">{menu.category}</div>
             <div className="flex flex-wrap gap-1 mt-1">
               {/* REV 2.10: badge berbasis kind (variant/paket) gantikan subOptions JSON. */}
-              {m.kind === 'variant' && (
+              {menu.kind === 'variant' && (
                 <Badge tone="primary" size="sm">
-                  {m.variants?.length ?? 0} varian
+                  {menu.variants?.length ?? 0} varian
                 </Badge>
               )}
-              {m.kind === 'paket' && (
+              {menu.kind === 'paket' && (
                 <Badge tone="primary" size="sm">
                   Paket
                 </Badge>
               )}
-              {!m.isActive && <Badge tone="neutral" variant="outline" size="sm">Nonaktif</Badge>}
+              {!menu.isActive && <Badge tone="neutral" variant="outline" size="sm">Nonaktif</Badge>}
             </div>
           </div>
         </div>
@@ -237,7 +255,7 @@ export function MenuJualTab({
         />
       ),
       hideMobile: true,
-      cell: (m) => <span className="text-neutral-700">{m.category}</span>,
+      cell: (menu) => <span className="text-neutral-700">{menu.category}</span>,
     },
     {
       key: 'price',
@@ -251,35 +269,37 @@ export function MenuJualTab({
         />
       ),
       align: 'right',
-      cell: (m) => (
+      cell: (menu) => (
         <span className="font-semibold text-neutral-900 tabular-nums">
-          {formatCurrency(m.price)}
+          {formatCurrency(menu.price)}
         </span>
       ),
     },
     {
-      // REV 2.11: modal/COGS per menu. Simple → m.cost. Variant/paket → cost induk=0,
+      // REV 2.11: modal/COGS per menu. Simple → menu.cost. Variant/paket → cost induk=0,
       // jadi hitung dari SKU komponen (rentang min–max) lewat computeMenuCost.
       key: 'cost',
       header: 'Modal',
       align: 'right',
       hideMobile: true,
       // Modal diredam (neutral-500) jadi metadata pendukung - fokus visual ke Harga & Laba.
-      cell: (m) => {
-        if (isParentMenu(m)) {
-          const r = computeMenuCost(m, menusById)
-          if (!r) return <span className="text-neutral-300">-</span>
+      cell: (menu) => {
+        if (isParentMenu(menu)) {
+          const costRange = computeMenuCost(menu, menusById)
+          if (!costRange) {
+            return <span className="text-neutral-300">-</span>
+          }
           return (
             <span className="text-neutral-500 tabular-nums">
-              {r.min === r.max
-                ? formatCurrency(r.min)
-                : `${formatCurrency(r.min)}–${formatCurrency(r.max)}`}
+              {costRange.min === costRange.max
+                ? formatCurrency(costRange.min)
+                : `${formatCurrency(costRange.min)}–${formatCurrency(costRange.max)}`}
             </span>
           )
         }
         return (
           <span className="text-neutral-500 tabular-nums">
-            {m.cost != null && m.cost > 0 ? formatCurrency(m.cost) : '-'}
+            {menu.cost != null && menu.cost > 0 ? formatCurrency(menu.cost) : '-'}
           </span>
         )
       },
@@ -293,22 +313,24 @@ export function MenuJualTab({
       header: 'Laba',
       align: 'right',
       hideMobile: true,
-      cell: (m) => {
-        if (isParentMenu(m)) {
+      cell: (menu) => {
+        if (isParentMenu(menu)) {
           return <span className="text-neutral-300">-</span>
         }
-        const mg = computeMargin(m.price, m.cost)
-        if (!mg) return <span className="text-neutral-300">-</span>
+        const margin = computeMargin(menu.price, menu.cost)
+        if (!margin) {
+          return <span className="text-neutral-300">-</span>
+        }
         const tone =
-          mg.laba > 0
+          margin.laba > 0
             ? 'text-success-700'
-            : mg.laba < 0
+            : margin.laba < 0
               ? 'text-danger-700'
               : 'text-neutral-700'
         return (
           <span className={cn('font-medium tabular-nums', tone)}>
-            {formatLaba(mg.laba)}{' '}
-            <span className="text-caption font-normal text-neutral-500">· {mg.pct}%</span>
+            {formatLaba(margin.laba)}{' '}
+            <span className="text-caption font-normal text-neutral-500">· {margin.pct}%</span>
           </span>
         )
       },
@@ -316,12 +338,12 @@ export function MenuJualTab({
     {
       key: 'stock',
       header: 'Stok',
-      cell: (m) => (
+      cell: (menu) => (
         <div>
-          <div className="text-caption text-neutral-500">{STOCK_TYPE_LABEL[m.stockType]}</div>
-          {m.stockType === 'portion' && (
+          <div className="text-caption text-neutral-500">{STOCK_TYPE_LABEL[menu.stockType]}</div>
+          {menu.stockType === 'portion' && (
             <div className="text-body-sm text-neutral-700 tabular-nums">
-              {m.portionStock?.currentQty ?? '-'} / min {m.minStock ?? 0}
+              {menu.portionStock?.currentQty ?? '-'} / min {menu.minStock ?? 0}
             </div>
           )}
         </div>
@@ -331,51 +353,51 @@ export function MenuJualTab({
       key: 'actions',
       header: '',
       align: 'right',
-      cell: (m) => (
+      cell: (menu) => (
         <div className="inline-flex items-center gap-1">
-          {m.stockType === 'portion' && (
+          {menu.stockType === 'portion' && (
             <Button
               variant="outline"
               size="sm"
               rightIcon={<ArrowRight className="w-4 h-4" />}
-              onClick={(e) => {
-                e.stopPropagation()
-                navigate('/stock?focusMenuId=' + m.id)
+              onClick={(event) => {
+                event.stopPropagation()
+                navigate('/stock?focusMenuId=' + menu.id)
               }}
             >
               Stok
             </Button>
           )}
           <IconButton
-            label={`Riwayat modal ${m.name}`}
+            label={`Riwayat modal ${menu.name}`}
             icon={<History />}
             variant="ghost"
             size="sm"
-            onClick={() => setHistoryMenuId(m.id)}
+            onClick={() => setHistoryMenuId(menu.id)}
           />
           <IconButton
-            label={`Edit ${m.name}`}
+            label={`Edit ${menu.name}`}
             icon={<Pencil />}
             variant="ghost"
             size="sm"
-            onClick={() => setEditingMenu(m)}
+            onClick={() => setEditingMenu(menu)}
           />
-          {m.isActive ? (
+          {menu.isActive ? (
             <IconButton
-              label={`Nonaktifkan ${m.name}`}
+              label={`Nonaktifkan ${menu.name}`}
               icon={<Trash2 />}
               variant="ghost"
               size="sm"
-              onClick={() => handleDeactivate(m)}
+              onClick={() => handleDeactivate(menu)}
               className="text-danger-700 hover:bg-danger-50"
             />
           ) : (
             <IconButton
-              label={`Aktifkan ${m.name}`}
+              label={`Aktifkan ${menu.name}`}
               icon={<RotateCcw />}
               variant="ghost"
               size="sm"
-              onClick={() => reactivate.mutate(m.id)}
+              onClick={() => reactivate.mutate(menu.id)}
               className="text-success-700 hover:bg-success-50"
             />
           )}
@@ -385,11 +407,11 @@ export function MenuJualTab({
   ]
 
   // Render anak SKU (resolve childrenMap → menusById). Dipakai expandable.renderExpanded.
-  const renderExpanded = (m: Menu) => {
-    const childIds = childrenMap.get(m.id) ?? []
+  const renderExpanded = (menu: Menu) => {
+    const childIds = childrenMap.get(menu.id) ?? []
     const children = childIds
       .map((id) => menusById.get(id))
-      .filter((c): c is Menu => c != null)
+      .filter((child): child is Menu => child != null)
     if (children.length === 0) {
       return (
         <div className="px-3 py-2 text-caption text-neutral-500">Tidak ada anak SKU.</div>
@@ -397,56 +419,56 @@ export function MenuJualTab({
     }
     return (
       <div className="bg-neutral-50/60 px-3 py-2 space-y-1.5">
-        {children.map((c) => {
-          const ps = c.portionStock
-          const low = ps ? ps.currentQty <= ps.minStock : false
+        {children.map((child) => {
+          const portionStock = child.portionStock
+          const isLow = portionStock ? portionStock.currentQty <= portionStock.minStock : false
           return (
             <div
-              key={c.id}
+              key={child.id}
               className="flex items-center justify-between gap-2 rounded-md bg-white border border-neutral-200/60 px-2.5 py-2"
             >
               <div className="min-w-0 flex-1">
-                <p className="font-medium text-neutral-800 text-body-sm">{c.name}</p>
-                <p className="text-caption text-neutral-500">{c.category}</p>
+                <p className="font-medium text-neutral-800 text-body-sm">{child.name}</p>
+                <p className="text-caption text-neutral-500">{child.category}</p>
               </div>
               <div className="text-right shrink-0">
-                {c.stockType === 'portion' && ps ? (
+                {child.stockType === 'portion' && portionStock ? (
                   <span
                     className={cn(
                       'font-semibold tabular-nums text-body-sm',
-                      ps.currentQty <= 0
+                      portionStock.currentQty <= 0
                         ? 'text-danger-700'
-                        : low
+                        : isLow
                           ? 'text-warning-700'
                           : 'text-neutral-900'
                     )}
                   >
-                    {ps.currentQty}
+                    {portionStock.currentQty}
                   </span>
                 ) : (
                   <span className="text-neutral-300">-</span>
                 )}
               </div>
               <div className="text-right shrink-0 text-caption text-neutral-700 tabular-nums w-16">
-                {c.cost != null ? formatCurrency(c.cost) : '-'}
+                {child.cost != null ? formatCurrency(child.cost) : '-'}
               </div>
               <div className="inline-flex items-center gap-1 shrink-0">
-                {c.stockType === 'portion' && (
+                {child.stockType === 'portion' && (
                   <Button
                     variant="outline"
                     size="sm"
                     rightIcon={<ArrowRight className="w-4 h-4" />}
-                    onClick={() => navigate('/stock?focusMenuId=' + c.id)}
+                    onClick={() => navigate('/stock?focusMenuId=' + child.id)}
                   >
                     Stok
                   </Button>
                 )}
                 <IconButton
-                  label={`Edit ${c.name}`}
+                  label={`Edit ${child.name}`}
                   icon={<Pencil />}
                   variant="ghost"
                   size="sm"
-                  onClick={() => setEditingMenu(c)}
+                  onClick={() => setEditingMenu(child)}
                 />
               </div>
             </div>
@@ -461,11 +483,15 @@ export function MenuJualTab({
   // lazily here; adding filtered/types as deps would re-fire and wipe filters as the user types.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (focusMenuId == null) return
-    if (filtered.some((r) => r.id === focusMenuId)) return
+    if (focusMenuId == null) {
+      return
+    }
+    if (filtered.some((menu) => menu.id === focusMenuId)) {
+      return
+    }
     setSearch('')
     setCategoryFilter('all')
-    const target = visibleMenus.find((m) => m.id === focusMenuId)
+    const target = visibleMenus.find((menu) => menu.id === focusMenuId)
     if (target && !types.has(target.stockType)) {
       setTypes(new Set<StockType>(['portion', 'linked', 'nonStock']))
     }
@@ -476,12 +502,16 @@ export function MenuJualTab({
   // 2s. Re-runs when `filtered` changes (filters still resetting) until the row appears.
   // clearTimeout cleanup is correctly returned from the effect - NOT swallowed inside setTimeout.
   useEffect(() => {
-    if (focusMenuId == null) return
-    const el = document.getElementById('katalog-row-' + focusMenuId)
-    if (!el) return // not yet rendered (filters still resetting) - re-runs when `filtered` changes
-    el.scrollIntoView({ block: 'center' })
-    const t = setTimeout(clearFocus, 2000)
-    return () => clearTimeout(t)
+    if (focusMenuId == null) {
+      return
+    }
+    const element = document.getElementById('katalog-row-' + focusMenuId)
+    if (!element) {
+      return // not yet rendered (filters still resetting) - re-runs when `filtered` changes
+    }
+    element.scrollIntoView({ block: 'center' })
+    const timer = setTimeout(clearFocus, 2000)
+    return () => clearTimeout(timer)
   }, [focusMenuId, filtered, clearFocus])
 
   return (
@@ -513,7 +543,7 @@ export function MenuJualTab({
               hideLabel
               label="Urutkan"
               value={sortKey}
-              onValueChange={(v) => setSort(v as MenuSortKey)}
+              onValueChange={(value) => setSort(value as MenuSortKey)}
               options={MENU_SORT_OPTIONS}
               containerClassName="w-[12rem] shrink-0"
             />
@@ -535,13 +565,13 @@ export function MenuJualTab({
         columns={columns}
         data={isLoading ? undefined : filtered}
         isLoading={isLoading}
-        rowKey={(m) => m.id}
-        rowId={(m) => 'katalog-row-' + m.id}
-        rowClassName={(m) =>
-          m.id === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
+        rowKey={(menu) => menu.id}
+        rowId={(menu) => 'katalog-row-' + menu.id}
+        rowClassName={(menu) =>
+          menu.id === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
         }
         expandable={{
-          canExpand: (m) => m.kind === 'variant' || m.kind === 'paket',
+          canExpand: (menu) => menu.kind === 'variant' || menu.kind === 'paket',
           renderExpanded,
         }}
         emptyTitle="Belum ada menu"
@@ -550,71 +580,71 @@ export function MenuJualTab({
             ? 'Tidak ada menu cocok dengan filter.'
             : 'Tambah menu jual lewat tombol Menu.'
         }
-        mobileCard={(m) => {
-          const mg = isParentMenu(m) ? null : computeMargin(m.price, m.cost)
-          const labaTone = mg
-            ? mg.laba > 0
+        mobileCard={(menu) => {
+          const margin = isParentMenu(menu) ? null : computeMargin(menu.price, menu.cost)
+          const labaTone = margin
+            ? margin.laba > 0
               ? 'text-success-700'
-              : mg.laba < 0
+              : margin.laba < 0
                 ? 'text-danger-700'
                 : 'text-neutral-600'
             : ''
           return (
-            <div className={cn(!m.isActive && 'opacity-60', 'space-y-1.5')}>
+            <div className={cn(!menu.isActive && 'opacity-60', 'space-y-1.5')}>
               <div className="flex items-start gap-2.5">
-                <MenuThumb menu={m} />
+                <MenuThumb menu={menu} />
                 <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium text-neutral-900">{m.name}</p>
-                    <p className="text-caption text-neutral-500">{m.category}</p>
+                    <p className="font-medium text-neutral-900">{menu.name}</p>
+                    <p className="text-caption text-neutral-500">{menu.category}</p>
                     <div className="flex flex-wrap gap-1 mt-1">
                       {/* REV 2.10: badge berbasis kind. */}
-                      {m.kind === 'variant' && (
-                        <Badge tone="primary" size="sm">{m.variants?.length ?? 0} varian</Badge>
+                      {menu.kind === 'variant' && (
+                        <Badge tone="primary" size="sm">{menu.variants?.length ?? 0} varian</Badge>
                       )}
-                      {m.kind === 'paket' && (
+                      {menu.kind === 'paket' && (
                         <Badge tone="primary" size="sm">Paket</Badge>
                       )}
-                      {m.stockType === 'portion' && (
+                      {menu.stockType === 'portion' && (
                         <Badge tone="neutral" size="sm">
-                          {m.portionStock?.currentQty ?? 0}/{m.minStock ?? 0}
+                          {menu.portionStock?.currentQty ?? 0}/{menu.minStock ?? 0}
                         </Badge>
                       )}
-                      {!m.isActive && <Badge tone="neutral" variant="outline" size="sm">Nonaktif</Badge>}
+                      {!menu.isActive && <Badge tone="neutral" variant="outline" size="sm">Nonaktif</Badge>}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-semibold text-neutral-900 tabular-nums">
-                      {formatCurrency(m.price)}
+                      {formatCurrency(menu.price)}
                     </p>
-                    {mg && (
+                    {margin && (
                       <p className={cn('text-caption tabular-nums', labaTone)}>
-                        laba {formatLaba(mg.laba)} · {mg.pct}%
+                        laba {formatLaba(margin.laba)} · {margin.pct}%
                       </p>
                     )}
                   </div>
                 </div>
               </div>
               <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-neutral-100">
-                {m.stockType === 'portion' && (
+                {menu.stockType === 'portion' && (
                   <Button
                     variant="outline"
                     size="sm"
                     rightIcon={<ArrowRight className="w-4 h-4" />}
-                    onClick={() => navigate('/stock?focusMenuId=' + m.id)}
+                    onClick={() => navigate('/stock?focusMenuId=' + menu.id)}
                   >
                     Stok
                   </Button>
                 )}
-                <IconButton label="Riwayat modal" icon={<History />} variant="ghost" size="sm" onClick={() => setHistoryMenuId(m.id)} />
-                <IconButton label="Edit" icon={<Pencil />} variant="ghost" size="sm" onClick={() => setEditingMenu(m)} />
-                {m.isActive ? (
+                <IconButton label="Riwayat modal" icon={<History />} variant="ghost" size="sm" onClick={() => setHistoryMenuId(menu.id)} />
+                <IconButton label="Edit" icon={<Pencil />} variant="ghost" size="sm" onClick={() => setEditingMenu(menu)} />
+                {menu.isActive ? (
                   <IconButton
                     label="Nonaktifkan"
                     icon={<Trash2 />}
                     variant="ghost"
                     size="sm"
-                    onClick={() => handleDeactivate(m)}
+                    onClick={() => handleDeactivate(menu)}
                     className="text-danger-700"
                   />
                 ) : (
@@ -623,7 +653,7 @@ export function MenuJualTab({
                     icon={<RotateCcw />}
                     variant="ghost"
                     size="sm"
-                    onClick={() => reactivate.mutate(m.id)}
+                    onClick={() => reactivate.mutate(menu.id)}
                     className="text-success-700"
                   />
                 )}
@@ -643,7 +673,7 @@ export function MenuJualTab({
           onSuccess={() => {
             setCreatingNew(false)
             setEditingMenu(null)
-            qc.invalidateQueries({ queryKey: ['menus'] })
+            queryClient.invalidateQueries({ queryKey: ['menus'] })
           }}
         />
       )}

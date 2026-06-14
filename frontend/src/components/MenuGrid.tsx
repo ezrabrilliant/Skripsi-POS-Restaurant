@@ -10,6 +10,7 @@ import type { Menu } from '@/types'
 import { formatCurrency, cn } from '@/lib/utils'
 import { Input, EmptyState, Skeleton, Badge, Tabs } from '@/design-system/primitives'
 import { useDebounce } from '@/design-system/hooks/useDebounce'
+import { useStock } from '@/hooks/useStock'
 
 interface Props {
   menus: Menu[]
@@ -17,13 +18,22 @@ interface Props {
   loading?: boolean
 }
 
-function stockBadge(menu: Menu): { text: string; tone: 'success' | 'warning' | 'danger' } | null {
-  if (menu.stockType !== 'portion') return null
-  const qty = menu.portionStock?.currentQty ?? 0
+// `remaining` = stok tersisa setelah dikurangi yang sudah di cart (untuk portion menu).
+function stockBadge(
+  menu: Menu,
+  remaining: number,
+): { text: string; tone: 'success' | 'warning' | 'danger' } | null {
+  if (menu.stockType !== 'portion') {
+    return null
+  }
   const min = menu.portionStock?.minStock ?? 0
-  if (qty <= 0) return { text: 'Habis', tone: 'danger' }
-  if (qty <= min) return { text: `Sisa ${qty}`, tone: 'warning' }
-  return { text: `${qty}`, tone: 'success' }
+  if (remaining <= 0) {
+    return { text: 'Habis', tone: 'danger' }
+  }
+  if (remaining <= min) {
+    return { text: `Sisa ${remaining}`, tone: 'warning' }
+  }
+  return { text: `${remaining}`, tone: 'success' }
 }
 
 export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
@@ -31,46 +41,60 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
   const search = useDebounce(searchRaw, 180)
   const [activeCategory, setActiveCategory] = useState<string | 'all'>('all')
 
+  // Akses stok terpusat: sisa & status habis yang sudah memperhitungkan isi cart.
+  const stock = useStock()
+
   const categories = useMemo(() => {
     // Sort kategori by total salesCount per kategori (desc) supaya kategori
     // terlaris muncul kiri. Tiebreak alfabet. Kalau backend belum kirim
     // salesCount (mis. cache lama), fallback ke alfabet murni.
     const totals = new Map<string, number>()
-    for (const m of menus) {
-      totals.set(m.category, (totals.get(m.category) ?? 0) + (m.salesCount ?? 0))
+    for (const menu of menus) {
+      totals.set(menu.category, (totals.get(menu.category) ?? 0) + (menu.salesCount ?? 0))
     }
-    return Array.from(totals.keys()).sort((a, b) => {
-      const diff = (totals.get(b) ?? 0) - (totals.get(a) ?? 0)
-      if (diff !== 0) return diff
-      return a.localeCompare(b)
+    return Array.from(totals.keys()).sort((categoryA, categoryB) => {
+      const salesDifference = (totals.get(categoryB) ?? 0) - (totals.get(categoryA) ?? 0)
+      if (salesDifference !== 0) {
+        return salesDifference
+      }
+      return categoryA.localeCompare(categoryB)
     })
   }, [menus])
 
-  const filtered = useMemo(() => {
-    // REV 2.10: hide menu non-posVisible (SKU stok granular yang cuma jadi stock target).
-    let list = menus.filter((m) => m.isActive && m.posVisible !== false)
-    if (activeCategory !== 'all') list = list.filter((m) => m.category === activeCategory)
-    if (search.trim()) {
-      const q = search.toLowerCase()
-      list = list.filter((m) => m.name.toLowerCase().includes(q))
+  // Daftar menu yang tampil: filter (aktif + posVisible + kategori + pencarian),
+  // lalu urutkan. Dihitung tiap render - daftar kecil, dan status "habis" harus
+  // selalu ikut isi cart terkini (lewat useStock).
+  let visibleMenus = menus.filter((menu) => menu.isActive && menu.posVisible !== false)
+  if (activeCategory !== 'all') {
+    visibleMenus = visibleMenus.filter((menu) => menu.category === activeCategory)
+  }
+  if (search.trim()) {
+    const query = search.toLowerCase()
+    visibleMenus = visibleMenus.filter((menu) => menu.name.toLowerCase().includes(query))
+  }
+  // Urutan: menu habis didorong ke bawah, lalu terlaris (salesCount) di atas,
+  // alfabet sebagai tiebreaker. salesCount dikirim backend via includePopularity.
+  const filtered = [...visibleMenus].sort((menuA, menuB) => {
+    const menuAOutOfStock = stock.isMenuSoldOut(menuA)
+    const menuBOutOfStock = stock.isMenuSoldOut(menuB)
+    // Level 1: status stok. Yang habis (true) didorong ke bawah.
+    if (menuAOutOfStock !== menuBOutOfStock) {
+      return menuAOutOfStock ? 1 : -1
     }
-    // Sort: menu habis (portion qty<=0) ke paling bawah, sisanya terlaris (salesCount)
-    // di atas, alfabet sebagai tiebreaker. Backend kirim salesCount via includePopularity.
-    return [...list].sort((a, b) => {
-      const aHabis = a.stockType === 'portion' && (a.portionStock?.currentQty ?? 0) <= 0
-      const bHabis = b.stockType === 'portion' && (b.portionStock?.currentQty ?? 0) <= 0
-      if (aHabis !== bHabis) return aHabis ? 1 : -1
-      const aSales = a.salesCount ?? 0
-      const bSales = b.salesCount ?? 0
-      if (aSales !== bSales) return bSales - aSales
-      return a.name.localeCompare(b.name)
-    })
-  }, [menus, activeCategory, search])
+    const menuASales = menuA.salesCount ?? 0
+    const menuBSales = menuB.salesCount ?? 0
+    // Level 2: kalau status stok sama, bandingkan penjualan. Terlaris di atas.
+    if (menuASales !== menuBSales) {
+      return menuBSales - menuASales
+    }
+    // Level 3: kalau penjualan sama, urut alfabet.
+    return menuA.name.localeCompare(menuB.name)
+  })
 
   const categoryItems = useMemo(
     () => [
       { value: 'all', label: 'Semua' },
-      ...categories.map((c) => ({ value: c, label: c })),
+      ...categories.map((category) => ({ value: category, label: category })),
     ],
     [categories]
   )
@@ -86,14 +110,14 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
           type="search"
           inputMode="search"
           value={searchRaw}
-          onChange={(e) => setSearchRaw(e.target.value)}
+          onChange={(event) => setSearchRaw(event.target.value)}
           placeholder="Cari menu…"
           leftIcon={<Search />}
           aria-label="Cari menu"
         />
         <Tabs
           value={activeCategory}
-          onValueChange={(v) => setActiveCategory(v as string)}
+          onValueChange={(value) => setActiveCategory(value as string)}
           items={categoryItems}
           variant="segmented"
           scrollable
@@ -104,8 +128,8 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
       <div className="flex-1 overflow-y-auto px-3 py-3">
         {loading ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-44" rounded="lg" />
+            {Array.from({ length: 8 }).map((_, index) => (
+              <Skeleton key={index} className="h-44" rounded="lg" />
             ))}
           </div>
         ) : filtered.length === 0 ? (
@@ -117,7 +141,10 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
         ) : (
           <div className="grid grid-cols-2 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
             {filtered.map((menu) => {
-              const badge = stockBadge(menu)
+              // Sisa stok (sudah dikurangi isi cart) untuk badge; status habis untuk disable kartu.
+              const remaining = stock.remainingForMenu(menu.id)
+              const isOutOfStock = stock.isMenuSoldOut(menu)
+              const badge = stockBadge(menu, remaining ?? 0)
               // REV 2.10: badge kind dari menu.kind (data-driven), bukan subOptions JSON.
               const kindBadge =
                 menu.kind === 'paket'
@@ -125,7 +152,6 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
                   : menu.kind === 'variant'
                     ? 'Varian'
                     : null
-              const isOutOfStock = menu.stockType === 'portion' && (menu.portionStock?.currentQty ?? 0) <= 0
               return (
                 <button
                   key={menu.id}

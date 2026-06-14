@@ -56,11 +56,11 @@ export function MenuTargetCombobox({
   const selfOptions = useMemo(() => {
     const excludeSet = new Set(excludeNames)
     return menus
-      .filter((m) => m.stockType === 'portion' && !excludeSet.has(m.name))
-      .map((m) => ({
-        value: m.name,
-        label: m.name,
-        helper: m.category,
+      .filter((menu) => menu.stockType === 'portion' && !excludeSet.has(menu.name))
+      .map((menu) => ({
+        value: menu.name,
+        label: menu.name,
+        helper: menu.category,
       }))
   }, [menus, excludeNames])
 

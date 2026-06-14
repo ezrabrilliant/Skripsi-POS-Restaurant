@@ -1,4 +1,4 @@
-// StaffTab REV 2.13 - tab "Kasir" dashboard owner.
+// StaffTab REV 2.13 - tab "Kasir" dashboard ownerow.
 // Performa Kasir (omzet/tx/ATV per pemilik shift) + Riwayat Setoran & Selisih
 // (variance counted−system per business day). Fetch GET /dashboard/owner/staff.
 //
@@ -22,14 +22,16 @@ import { Badge, Skeleton, Button, DataTable, type DataTableColumn } from '@/desi
 import { useToast } from '@/design-system/hooks/useToast'
 import { useConfirm } from '@/design-system/hooks/useConfirm'
 
-const isoDay = (d: string) => d.slice(0, 10)
+const isoDay = (dateString: string) => dateString.slice(0, 10)
 
-function VarianceCell({ v }: { v: number }) {
-  if (v === 0) return <Badge tone="success" variant="soft" size="sm">Pas</Badge>
+function VarianceCell({ variance }: { variance: number }) {
+  if (variance === 0) {
+    return <Badge tone="success" variant="soft" size="sm">Pas</Badge>
+  }
   return (
-    <span className={`tabular-nums font-medium ${v < 0 ? 'text-danger-700' : 'text-warning-700'}`}>
-      {v > 0 ? '+' : '−'}
-      {formatCurrency(Math.abs(v))}
+    <span className={`tabular-nums font-medium ${variance < 0 ? 'text-danger-700' : 'text-warning-700'}`}>
+      {variance > 0 ? '+' : '−'}
+      {formatCurrency(Math.abs(variance))}
     </span>
   )
 }
@@ -52,7 +54,7 @@ export default function StaffTab({
   headerAction?: React.ReactNode
 }) {
   const navigate = useNavigate()
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
 
@@ -68,20 +70,22 @@ export default function StaffTab({
     enabled: !preview,
   })
   const idByDate = useMemo(() => {
-    const m = new Map<string, number>()
-    for (const s of allSettlements ?? []) m.set(isoDay(s.date), s.id)
-    return m
+    const map = new Map<string, number>()
+    for (const settlement of allSettlements ?? []) {
+      map.set(isoDay(settlement.date), settlement.id)
+    }
+    return map
   }, [allSettlements])
 
   const reviewMutation = useMutation({
     mutationFn: (id: number) => settlementService.review(id),
     onSuccess: () => {
       toast.success('Setoran ditandai sudah direview')
-      qc.invalidateQueries({ queryKey: ['ownerStaff'] })
-      qc.invalidateQueries({ queryKey: ['settlements'] })
-      qc.invalidateQueries({ queryKey: ['settlement'] })
+      queryClient.invalidateQueries({ queryKey: ['ownerStaff'] })
+      queryClient.invalidateQueries({ queryKey: ['settlements'] })
+      queryClient.invalidateQueries({ queryKey: ['settlement'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
   const handleReview = async (row: SettlementHistoryRow) => {
@@ -90,13 +94,15 @@ export default function StaffTab({
       toast.error('Gagal menemukan data setoran. Coba muat ulang halaman.')
       return
     }
-    const ok = await confirm({
+    const confirmed = await confirm({
       title: 'Tandai sudah direview?',
       description: `Setoran ${formatDate(row.date)} (${row.cashierName}) akan ditandai sebagai sudah direview.`,
       confirmText: 'Ya, Review',
       cancelText: 'Batal',
     })
-    if (ok) reviewMutation.mutate(id)
+    if (confirmed) {
+      reviewMutation.mutate(id)
+    }
   }
 
   if (error) {
@@ -108,19 +114,19 @@ export default function StaffTab({
   }
 
   const cashierColumns: DataTableColumn<CashierPerfRow>[] = [
-    { key: 'cashierName', header: 'Kasir', cell: (r) => <span className="font-medium text-neutral-900">{r.cashierName}</span> },
-    { key: 'shiftCount', header: 'Shift', align: 'right', hideMobile: true, cell: (r) => <span className="tabular-nums">{r.shiftCount}</span> },
-    { key: 'txCount', header: 'Transaksi', align: 'right', cell: (r) => <span className="tabular-nums">{r.txCount}</span> },
-    { key: 'revenue', header: 'Omzet', align: 'right', cell: (r) => <span className="tabular-nums font-medium">{formatCurrency(r.revenue)}</span> },
-    { key: 'atv', header: 'Rata-rata/tx', align: 'right', hideMobile: true, cell: (r) => <span className="tabular-nums text-neutral-600">{formatCurrency(r.atv)}</span> },
+    { key: 'cashierName', header: 'Kasir', cell: (row) => <span className="font-medium text-neutral-900">{row.cashierName}</span> },
+    { key: 'shiftCount', header: 'Shift', align: 'right', hideMobile: true, cell: (row) => <span className="tabular-nums">{row.shiftCount}</span> },
+    { key: 'txCount', header: 'Transaksi', align: 'right', cell: (row) => <span className="tabular-nums">{row.txCount}</span> },
+    { key: 'revenue', header: 'Omzet', align: 'right', cell: (row) => <span className="tabular-nums font-medium">{formatCurrency(row.revenue)}</span> },
+    { key: 'atv', header: 'Rata-rata/tx', align: 'right', hideMobile: true, cell: (row) => <span className="tabular-nums text-neutral-600">{formatCurrency(row.atv)}</span> },
   ]
 
   const settlementColumns: DataTableColumn<SettlementHistoryRow>[] = [
-    { key: 'date', header: 'Tanggal', cell: (r) => <span className="text-neutral-900">{formatDate(r.date)}</span> },
-    { key: 'cashierName', header: 'Kasir', hideMobile: true, cell: (r) => r.cashierName },
-    { key: 'totalCounted', header: 'Setor', align: 'right', cell: (r) => <span className="tabular-nums">{formatCurrency(r.totalCounted)}</span> },
-    { key: 'variance', header: 'Selisih', align: 'right', cell: (r) => <VarianceCell v={r.variance} /> },
-    { key: 'status', header: 'Status', align: 'right', cell: (r) => <StatusBadge status={r.status} /> },
+    { key: 'date', header: 'Tanggal', cell: (row) => <span className="text-neutral-900">{formatDate(row.date)}</span> },
+    { key: 'cashierName', header: 'Kasir', hideMobile: true, cell: (row) => row.cashierName },
+    { key: 'totalCounted', header: 'Setor', align: 'right', cell: (row) => <span className="tabular-nums">{formatCurrency(row.totalCounted)}</span> },
+    { key: 'variance', header: 'Selisih', align: 'right', cell: (row) => <VarianceCell variance={row.variance} /> },
+    { key: 'status', header: 'Status', align: 'right', cell: (row) => <StatusBadge status={row.status} /> },
   ]
 
   // Kolom aksi review hanya di mode penuh (/laporan). Disetor → tombol Review;
@@ -130,16 +136,16 @@ export default function StaffTab({
       key: 'action',
       header: '',
       align: 'right',
-      cell: (r) =>
-        r.status === 'reviewed' ? (
+      cell: (row) =>
+        row.status === 'reviewed' ? (
           <span className="text-caption text-neutral-400">—</span>
         ) : (
           <Button
             variant="secondary"
             size="sm"
-            onClick={(e) => {
-              e.stopPropagation()
-              void handleReview(r)
+            onClick={(event) => {
+              event.stopPropagation()
+              void handleReview(row)
             }}
             disabled={reviewMutation.isPending}
           >
@@ -168,10 +174,10 @@ export default function StaffTab({
           <DataTable
             columns={settlementColumns}
             data={settlementData}
-            rowKey={(r) => r.date}
+            rowKey={(row) => row.date}
             emptyTitle="Belum ada setoran"
-            emptyDescription="Settlement muncul setelah kasir tutup kasir & setor."
-            mobileCard={(r) => <SettlementMobileCard row={r} />}
+            emptyDescription="Settlement muncul setelah kasir tutup kasir & setorow."
+            mobileCard={(row) => <SettlementMobileCard row={row} />}
           />
         )}
       </div>
@@ -191,18 +197,18 @@ export default function StaffTab({
           <DataTable
             columns={cashierColumns}
             data={data?.cashierPerformance}
-            rowKey={(r) => r.cashierId}
+            rowKey={(row) => row.cashierId}
             emptyTitle="Belum ada transaksi"
             emptyDescription="Data muncul setelah ada transaksi dibayar di periode ini."
-            mobileCard={(r) => (
+            mobileCard={(row) => (
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-medium text-neutral-900 truncate">{r.cashierName}</p>
+                  <p className="font-medium text-neutral-900 truncate">{row.cashierName}</p>
                   <p className="text-caption text-neutral-500">
-                    {r.txCount} tx · {r.shiftCount} shift · avg {formatCurrency(r.atv)}
+                    {row.txCount} tx · {row.shiftCount} shift · avg {formatCurrency(row.atv)}
                   </p>
                 </div>
-                <p className="text-body-sm font-semibold text-neutral-900 tabular-nums shrink-0">{formatCurrency(r.revenue)}</p>
+                <p className="text-body-sm font-semibold text-neutral-900 tabular-nums shrink-0">{formatCurrency(row.revenue)}</p>
               </div>
             )}
           />
@@ -221,11 +227,11 @@ export default function StaffTab({
           <DataTable
             columns={settlementColumns}
             data={settlementData}
-            rowKey={(r) => r.date}
+            rowKey={(row) => row.date}
             onRowClick={() => navigate('/settlement')}
             emptyTitle="Belum ada setoran"
-            emptyDescription="Settlement muncul di sini setelah kasir tutup kasir & setor."
-            mobileCard={(r) => <SettlementMobileCard row={r} onReview={() => void handleReview(r)} reviewing={reviewMutation.isPending} />}
+            emptyDescription="Settlement muncul di sini setelah kasir tutup kasir & setorow."
+            mobileCard={(row) => <SettlementMobileCard row={row} onReview={() => void handleReview(row)} reviewing={reviewMutation.isPending} />}
           />
         )}
       </div>
@@ -251,7 +257,7 @@ function SettlementMobileCard({
         </p>
       </div>
       <div className="text-right shrink-0 space-y-1">
-        <VarianceCell v={row.variance} />
+        <VarianceCell variance={row.variance} />
         <div>
           <StatusBadge status={row.status} />
         </div>
@@ -259,8 +265,8 @@ function SettlementMobileCard({
           <Button
             variant="secondary"
             size="sm"
-            onClick={(e) => {
-              e.stopPropagation()
+            onClick={(event) => {
+              event.stopPropagation()
               onReview()
             }}
             disabled={reviewing}

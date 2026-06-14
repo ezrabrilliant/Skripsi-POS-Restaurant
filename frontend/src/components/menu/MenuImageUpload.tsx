@@ -32,17 +32,17 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
   const inputRef = useRef<HTMLInputElement>(null)
   const [isUploading, setIsUploading] = useState(false)
   const [localPreview, setLocalPreview] = useState<string | null>(null)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const toast = useToast()
 
   const previewSrc = localPreview ?? value
 
   const handleFile = async (file: File) => {
-    setErrorMsg(null)
+    setErrorMessage(null)
 
     if (file.size > MAX_SIZE) {
-      setErrorMsg('Ukuran file melebihi 5MB')
+      setErrorMessage('Ukuran file melebihi 5MB')
       return
     }
 
@@ -54,14 +54,14 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
       const { imageUrl } = await menuService.uploadImage(file, name || 'menu')
       onChange(imageUrl)
       toast.success('Foto berhasil diunggah')
-    } catch (err) {
-      const msg =
-        err && typeof err === 'object' && 'response' in err
+    } catch (error) {
+      const message =
+        error && typeof error === 'object' && 'response' in error
           ? // axios error - ambil pesan dari backend
-            (err as { response?: { data?: { message?: string } } }).response?.data?.message ||
+            (error as { response?: { data?: { message?: string } } }).response?.data?.message ||
             'Gagal mengunggah foto'
           : 'Gagal mengunggah foto'
-      setErrorMsg(msg)
+      setErrorMessage(message)
       setLocalPreview(null)
     } finally {
       setIsUploading(false)
@@ -69,27 +69,35 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
     }
   }
 
-  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) handleFile(file)
-    e.target.value = '' // reset supaya bisa upload file yang sama lagi
+  const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) {
+      handleFile(file)
+    }
+    event.target.value = '' // reset supaya bisa upload file yang sama lagi
   }
 
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
     setIsDragging(false)
-    if (disabled || isUploading) return
-    const file = e.dataTransfer.files?.[0]
-    if (file) handleFile(file)
+    if (disabled || isUploading) {
+      return
+    }
+    const file = event.dataTransfer.files?.[0]
+    if (file) {
+      handleFile(file)
+    }
   }
 
-  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    if (!disabled && !isUploading) setIsDragging(true)
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    if (!disabled && !isUploading) {
+      setIsDragging(true)
+    }
   }
 
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
     setIsDragging(false)
   }
 
@@ -101,7 +109,7 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
   const handleRemove = () => {
     if (disabled || isUploading) return
     setLocalPreview(null)
-    setErrorMsg(null)
+    setErrorMessage(null)
     onChange(null)
   }
 
@@ -161,9 +169,9 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
           role="button"
           tabIndex={0}
           onClick={openPicker}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
               openPicker()
             }
           }}
@@ -195,9 +203,9 @@ export function MenuImageUpload({ value, onChange, name, disabled }: MenuImageUp
         </div>
       )}
 
-      {errorMsg && (
+      {errorMessage && (
         <p className="text-caption text-danger-700" role="alert">
-          {errorMsg}
+          {errorMessage}
         </p>
       )}
     </div>

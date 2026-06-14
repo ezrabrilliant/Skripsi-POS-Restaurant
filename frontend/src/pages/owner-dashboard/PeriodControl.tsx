@@ -19,16 +19,16 @@ const PRESET_ITEMS = [
 ]
 
 // --- date helpers (kalender lokal device) ---
-function localISODate(d: Date): string {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
+function localISODate(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
-function addDays(d: Date, n: number): Date {
-  const x = new Date(d)
-  x.setDate(x.getDate() + n)
-  return x
+function addDays(date: Date, days: number): Date {
+  const result = new Date(date)
+  result.setDate(result.getDate() + days)
+  return result
 }
 /** Default dashboard owner: "Minggu Ini" = 7 hari terakhir (hari ini − 6 → hari
  *  ini, SELALU 7 hari penuh apa pun harinya). Dipakai oleh preset "Minggu Ini"
@@ -44,8 +44,8 @@ function presetToQuery(preset: Preset, from: string, to: string): OwnerReportQue
     case 'today':
       return { period: 'today' }
     case 'yesterday': {
-      const d = localISODate(addDays(now, -1))
-      return { period: 'custom', fromDate: d, toDate: d }
+      const yesterday = localISODate(addDays(now, -1))
+      return { period: 'custom', fromDate: yesterday, toDate: yesterday }
     }
     case 'week':
       return last7DaysQuery()
@@ -59,7 +59,7 @@ function presetToQuery(preset: Preset, from: string, to: string): OwnerReportQue
 }
 
 interface PeriodControlProps {
-  onChange: (q: OwnerReportQuery) => void
+  onChange: (query: OwnerReportQuery) => void
 }
 
 export function PeriodControl({ onChange }: PeriodControlProps) {
@@ -67,9 +67,11 @@ export function PeriodControl({ onChange }: PeriodControlProps) {
   const [from, setFrom] = useState(localISODate(addDays(new Date(), -7)))
   const [to, setTo] = useState(localISODate(new Date()))
 
-  const handlePreset = (p: Preset) => {
-    setPreset(p)
-    if (p !== 'custom') onChange(presetToQuery(p, from, to))
+  const handlePreset = (nextPreset: Preset) => {
+    setPreset(nextPreset)
+    if (nextPreset !== 'custom') {
+      onChange(presetToQuery(nextPreset, from, to))
+    }
   }
 
   const customValid = from <= to
@@ -78,7 +80,7 @@ export function PeriodControl({ onChange }: PeriodControlProps) {
     <div className="space-y-2">
       <Tabs
         value={preset}
-        onValueChange={(v) => handlePreset(v as Preset)}
+        onValueChange={(value) => handlePreset(value as Preset)}
         items={PRESET_ITEMS}
         variant="segmented"
         scrollable
@@ -90,7 +92,7 @@ export function PeriodControl({ onChange }: PeriodControlProps) {
             label="Dari"
             value={from}
             max={to}
-            onChange={(e) => setFrom(e.target.value)}
+            onChange={(event) => setFrom(event.target.value)}
             leftIcon={<Calendar />}
             containerClassName="flex-1"
           />
@@ -99,7 +101,7 @@ export function PeriodControl({ onChange }: PeriodControlProps) {
             label="Sampai"
             value={to}
             min={from}
-            onChange={(e) => setTo(e.target.value)}
+            onChange={(event) => setTo(event.target.value)}
             leftIcon={<Calendar />}
             containerClassName="flex-1"
           />

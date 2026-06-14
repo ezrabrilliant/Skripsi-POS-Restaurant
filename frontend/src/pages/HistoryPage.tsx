@@ -7,8 +7,8 @@
 //   - Drop Split Bill + Merge Bill row actions (split bill multi-party dihapus dari
 //     scope, merge bill trigger pindah ke TablesPage + PaymentModal).
 //   - Drop SplitBillModal + MergeBillModal imports + state.
-//   - Refactor payment display dari tx.paymentMethod/paymentBank tunggal jadi iterate
-//     tx.payments[] (support split tender N slice).
+//   - Refactor payment display dari transaction.paymentMethod/paymentBank tunggal jadi iterate
+//     transaction.payments[] (support split tender N slice).
 //   - Tambah audit badges di expanded body:
 //       * Tx target (mergedFrom ada) → "🔗 Gabungan dari #A, #B" (clickable scroll)
 //       * Tx source (mergedIntoId set) → "🔗 Tergabung ke → #X" (clickable scroll)
@@ -70,11 +70,11 @@ const STATUS_TONE: Record<TransactionStatus, 'success' | 'warning' | 'neutral'> 
 }
 
 // --- Date-range helpers (kalender lokal device) ---
-function localISODate(d: Date): string {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
+function localISODate(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
 
 type TemplateKey = 'today' | 'week' | 'month' | '3month'
@@ -102,7 +102,7 @@ function templateRange(key: TemplateKey): { from: string; to: string } {
 }
 
 export default function HistoryPage() {
-  const qc = useQueryClient()
+  const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
   const isMobile = useIsMobile()
@@ -122,18 +122,21 @@ export default function HistoryPage() {
   })
   const [filterOrderType, setFilterOrderType] = useState<OrderType | 'all'>('all')
   // Tx yang sedang dibayar lewat Riwayat (reuse PaymentModal apa adanya). null = tertutup.
-  const [payTx, setPayTx] = useState<Transaction | null>(null)
+  const [payTransaction, setPayTransaction] = useState<Transaction | null>(null)
   // Multi-expand: user bisa buka beberapa Tx sekaligus (mis. target merge + source-nya
   // berdampingan untuk cross-check). Sebelumnya single accordion (expandedId number|null).
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set())
   const [filterSheetOpen, setFilterSheetOpen] = useState(false)
 
   const toggleExpanded = (id: number) =>
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
+    setExpandedIds((previousIds) => {
+      const nextIds = new Set(previousIds)
+      if (nextIds.has(id)) {
+        nextIds.delete(id)
+      } else {
+        nextIds.add(id)
+      }
+      return nextIds
     })
 
   const { data: transactions = [], isLoading } = useQuery({
@@ -163,7 +166,9 @@ export default function HistoryPage() {
   })
   const methodLabelMap = useMemo(() => {
     const map = new Map<string, string>()
-    for (const pm of paymentMethods) map.set(pm.code, pm.label)
+    for (const paymentMethod of paymentMethods) {
+      map.set(paymentMethod.code, paymentMethod.label)
+    }
     return map
   }, [paymentMethods])
   const labelForMethod = (code: string): string =>
@@ -176,11 +181,11 @@ export default function HistoryPage() {
   // + tanggal sama, jadi keduanya muncul/hilang bareng di view ter-filter.
   const mergedFromMap = useMemo(() => {
     const map = new Map<number, Transaction[]>()
-    for (const tx of transactions) {
-      if (tx.mergedIntoId !== null) {
-        const arr = map.get(tx.mergedIntoId) ?? []
-        arr.push(tx)
-        map.set(tx.mergedIntoId, arr)
+    for (const transaction of transactions) {
+      if (transaction.mergedIntoId !== null) {
+        const sourceList = map.get(transaction.mergedIntoId) ?? []
+        sourceList.push(transaction)
+        map.set(transaction.mergedIntoId, sourceList)
       }
     }
     return map
@@ -190,35 +195,37 @@ export default function HistoryPage() {
     mutationFn: (id: number) => transactionService.void(id),
     onSuccess: () => {
       toast.success('Transaksi dibatalkan (stok dikembalikan)')
-      qc.invalidateQueries({ queryKey: ['transactions'] })
+      queryClient.invalidateQueries({ queryKey: ['transactions'] })
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (error: Error) => toast.error(error.message),
   })
 
-  const handleVoid = async (tx: Transaction) => {
-    if (tx.status === 'void') {
-      toast.info(`Tx #${tx.id} sudah void`)
+  const handleVoid = async (transaction: Transaction) => {
+    if (transaction.status === 'void') {
+      toast.info(`Tx #${transaction.id} sudah void`)
       return
     }
-    const ok = await confirm({
-      title: `Batalkan transaksi #${tx.id}?`,
+    const confirmed = await confirm({
+      title: `Batalkan transaksi #${transaction.id}?`,
       description:
         'Stok akan dikembalikan otomatis dan audit log tercatat. Tindakan tidak bisa di-undo.',
       confirmText: 'Ya, Batalkan',
       tone: 'danger',
     })
-    if (!ok) return
-    voidMutation.mutate(tx.id)
+    if (!confirmed) {
+      return
+    }
+    voidMutation.mutate(transaction.id)
   }
 
   // REV 2.5: scroll-to-Tx helper untuk audit badges. Cari node via data-tx-row
   // attribute (DOM query lebih simple daripada ref Map untuk variable-length list).
   const handleScrollToTx = (id: number) => {
     // Multi-expand: tambahkan ke set (jangan ganti) supaya Tx asal tetap terbuka.
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      next.add(id)
-      return next
+    setExpandedIds((previousIds) => {
+      const nextIds = new Set(previousIds)
+      nextIds.add(id)
+      return nextIds
     })
     requestAnimationFrame(() => {
       const node = document.querySelector(`[data-tx-row="${id}"]`)
@@ -227,8 +234,8 @@ export default function HistoryPage() {
   }
 
   const totalRevenue = transactions
-    .filter((t) => t.status === 'paid')
-    .reduce((s, t) => s + t.total, 0)
+    .filter((transaction) => transaction.status === 'paid')
+    .reduce((sum, transaction) => sum + transaction.total, 0)
 
   const applyTemplate = (key: TemplateKey) => {
     const { from, to } = templateRange(key)
@@ -239,9 +246,9 @@ export default function HistoryPage() {
   // Template mana yang persis cocok dgn rentang aktif (untuk highlight chip). null
   // bila user pakai tanggal manual yang tidak pas dgn template manapun.
   const activeTemplate =
-    RANGE_TEMPLATES.find((t) => {
-      const r = templateRange(t.key)
-      return r.from === fromDate && r.to === toDate
+    RANGE_TEMPLATES.find((template) => {
+      const range = templateRange(template.key)
+      return range.from === fromDate && range.to === toDate
     })?.key ?? null
 
   const isDefaultRange = fromDate === today && toDate === today
@@ -254,14 +261,14 @@ export default function HistoryPage() {
     <div className="space-y-3">
       {/* Quick template: rentang cepat mundur dari hari ini */}
       <div className="flex flex-wrap gap-2">
-        {RANGE_TEMPLATES.map((t) => (
+        {RANGE_TEMPLATES.map((template) => (
           <Button
-            key={t.key}
-            variant={activeTemplate === t.key ? 'primary' : 'outline'}
+            key={template.key}
+            variant={activeTemplate === template.key ? 'primary' : 'outline'}
             size="sm"
-            onClick={() => applyTemplate(t.key)}
+            onClick={() => applyTemplate(template.key)}
           >
-            {t.label}
+            {template.label}
           </Button>
         ))}
       </div>
@@ -272,26 +279,26 @@ export default function HistoryPage() {
           type="date"
           value={fromDate}
           max={toDate}
-          onChange={(e) => setFromDate(e.target.value)}
+          onChange={(event) => setFromDate(event.target.value)}
         />
         <Input
           label="Sampai"
           type="date"
           value={toDate}
           min={fromDate}
-          onChange={(e) => setToDate(e.target.value)}
+          onChange={(event) => setToDate(event.target.value)}
         />
         <Combobox
           label="Status"
           value={filterStatus}
-          onValueChange={(v) => setFilterStatus(v as TransactionStatus | 'all')}
+          onValueChange={(value) => setFilterStatus(value as TransactionStatus | 'all')}
           options={STATUS_OPTIONS}
           searchPlaceholder="Cari status..."
         />
         <Combobox
           label="Tipe Order"
           value={filterOrderType}
-          onValueChange={(v) => setFilterOrderType(v as OrderType | 'all')}
+          onValueChange={(value) => setFilterOrderType(value as OrderType | 'all')}
           options={ORDER_TYPE_OPTIONS}
           searchPlaceholder="Cari tipe..."
         />
@@ -341,15 +348,15 @@ export default function HistoryPage() {
           />
         ) : (
           <div className="bg-white rounded-xl divide-y divide-neutral-100 border border-neutral-200/60 overflow-hidden">
-            {transactions.map((tx) => (
+            {transactions.map((transaction) => (
               <TransactionRow
-                key={tx.id}
-                tx={tx}
-                mergedSources={mergedFromMap.get(tx.id) ?? []}
-                expanded={expandedIds.has(tx.id)}
-                onToggle={() => toggleExpanded(tx.id)}
-                onVoid={() => handleVoid(tx)}
-                onPay={() => setPayTx(tx)}
+                key={transaction.id}
+                transaction={transaction}
+                mergedSources={mergedFromMap.get(transaction.id) ?? []}
+                expanded={expandedIds.has(transaction.id)}
+                onToggle={() => toggleExpanded(transaction.id)}
+                onVoid={() => handleVoid(transaction)}
+                onPay={() => setPayTransaction(transaction)}
                 onScrollToTx={handleScrollToTx}
                 labelForMethod={labelForMethod}
               />
@@ -392,17 +399,17 @@ export default function HistoryPage() {
           </div>
         </Sheet>
 
-        {payTx && (
+        {payTransaction && (
           <PaymentModal
-            transactionId={payTx.id}
-            tableNumber={payTx.tableNumber ?? null}
+            transactionId={payTransaction.id}
+            tableNumber={payTransaction.tableNumber ?? null}
             candidateSourceIds={[]}
-            onClose={() => setPayTx(null)}
+            onClose={() => setPayTransaction(null)}
             onSuccess={() => {
-              setPayTx(null)
+              setPayTransaction(null)
               // Key komposit ['transactions',date,status,type] kena prefix-invalidate dari
               // ['transactions'] → baris flip dari 'open' ke 'paid'.
-              qc.invalidateQueries({ queryKey: ['transactions'] })
+              queryClient.invalidateQueries({ queryKey: ['transactions'] })
             }}
           />
         )}
@@ -411,7 +418,7 @@ export default function HistoryPage() {
 }
 
 function TransactionRow({
-  tx,
+  transaction,
   mergedSources,
   expanded,
   onToggle,
@@ -420,7 +427,7 @@ function TransactionRow({
   onScrollToTx,
   labelForMethod,
 }: {
-  tx: Transaction
+  transaction: Transaction
   /** Objek Tx source yang di-merge ke Tx ini (merge target). Kosong = bukan target. */
   mergedSources: Transaction[]
   expanded: boolean
@@ -432,22 +439,22 @@ function TransactionRow({
   /** REV 2.6: lookup label dari master payment_methods (fallback uppercase code). */
   labelForMethod: (code: string) => string
 }) {
-  const canVoid = tx.status !== 'void'
+  const canVoid = transaction.status !== 'void'
   // Bayar hanya untuk Tx open yang BUKAN merge-source (source dibayar via parent —
   // konsisten dgn cascade addPayment). Merge target & single tetap bisa dibayar.
-  const canPay = tx.status === 'open' && tx.mergedIntoId === null
-  const isMergedSource = tx.mergedIntoId !== null
+  const canPay = transaction.status === 'open' && transaction.mergedIntoId === null
+  const isMergedSource = transaction.mergedIntoId !== null
   const isMergedTarget = mergedSources.length > 0
   const hasMergeRelation = isMergedSource || isMergedTarget
-  const mergedFromIds = mergedSources.map((s) => s.id)
+  const mergedFromIds = mergedSources.map((source) => source.id)
 
   // Merge target: subtotal + jumlah item ditampilkan agregat (own + semua source)
-  // supaya breakdown item rekonsiliasi ke tx.total (yang sudah aggregate-based saat
+  // supaya breakdown item rekonsiliasi ke transaction.total (yang sudah aggregate-based saat
   // pembayaran). Non-target: pakai nilai sendiri seperti biasa.
-  const sourcesSubtotal = mergedSources.reduce((s, src) => s + src.subtotal, 0)
-  const sourcesItemCount = mergedSources.reduce((s, src) => s + src.items.length, 0)
-  const displaySubtotal = isMergedTarget ? tx.subtotal + sourcesSubtotal : tx.subtotal
-  const displayItemCount = tx.items.length + (isMergedTarget ? sourcesItemCount : 0)
+  const sourcesSubtotal = mergedSources.reduce((sum, source) => sum + source.subtotal, 0)
+  const sourcesItemCount = mergedSources.reduce((sum, source) => sum + source.items.length, 0)
+  const displaySubtotal = isMergedTarget ? transaction.subtotal + sourcesSubtotal : transaction.subtotal
+  const displayItemCount = transaction.items.length + (isMergedTarget ? sourcesItemCount : 0)
 
   const menuItems: DropdownItem[] = []
   if (canVoid) {
@@ -459,18 +466,18 @@ function TransactionRow({
     })
   }
 
-  // REV 2.5: payments display - iterate tx.payments[] supaya support split tender.
+  // REV 2.5: payments display - iterate transaction.payments[] supaya support split tender.
   // Single tender (1 slice) tampil compact "Tunai" / "EDC BCA". Multi-slice tampil
   // comma-separated "Tunai + QRIS". Bank dipisah spasi setelah method label.
-  const paymentsLabel = tx.payments.length > 0
-    ? tx.payments
-        .map((p) => (p.bank ? `${labelForMethod(p.method)} ${p.bank}` : labelForMethod(p.method)))
+  const paymentsLabel = transaction.payments.length > 0
+    ? transaction.payments
+        .map((payment) => (payment.bank ? `${labelForMethod(payment.method)} ${payment.bank}` : labelForMethod(payment.method)))
         .join(' + ')
     : null
 
   return (
     <div
-      data-tx-row={tx.id}
+      data-tx-row={transaction.id}
       className={cn(expanded && 'bg-neutral-50/50', 'scroll-mt-4')}
     >
       <div className="flex items-stretch">
@@ -487,7 +494,7 @@ function TransactionRow({
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-semibold text-neutral-900 tabular-nums inline-flex items-center gap-1">
-                #{tx.id}
+                #{transaction.id}
                 {hasMergeRelation && (
                   <Link2
                     className="w-3.5 h-3.5 text-primary-600"
@@ -496,20 +503,20 @@ function TransactionRow({
                 )}
               </span>
               <Badge tone="neutral" size="sm">
-                {ORDER_TYPE_LABELS[tx.orderType]}
-                {tx.tableNumber && ` · Meja ${tx.tableNumber}`}
+                {ORDER_TYPE_LABELS[transaction.orderType]}
+                {transaction.tableNumber && ` · Meja ${transaction.tableNumber}`}
               </Badge>
-              <Badge tone={STATUS_TONE[tx.status]} size="sm">
-                {tx.status}
+              <Badge tone={STATUS_TONE[transaction.status]} size="sm">
+                {transaction.status}
               </Badge>
               {paymentsLabel && (
                 <span className="text-caption text-neutral-500">{paymentsLabel}</span>
               )}
             </div>
             <div className="text-caption text-neutral-500 mt-0.5">
-              {formatDateTime(tx.createdAt)} · oleh {tx.createdByName}
-              {tx.createdByName !== tx.shiftCashierName && (
-                <span className="text-neutral-400"> · shift {tx.shiftCashierName}</span>
+              {formatDateTime(transaction.createdAt)} · oleh {transaction.createdByName}
+              {transaction.createdByName !== transaction.shiftCashierName && (
+                <span className="text-neutral-400"> · shift {transaction.shiftCashierName}</span>
               )}
             </div>
           </div>
@@ -521,7 +528,7 @@ function TransactionRow({
               <p className="font-medium text-neutral-500 italic text-body-sm">Digabung</p>
             ) : (
               <p className="font-semibold text-neutral-900 tabular-nums">
-                {formatCurrency(tx.total || tx.subtotal)}
+                {formatCurrency(transaction.total || transaction.subtotal)}
               </p>
             )}
             <p className="text-caption text-neutral-500">{displayItemCount} item</p>
@@ -567,28 +574,28 @@ function TransactionRow({
                 <div className="inline-flex items-center gap-1.5 flex-wrap rounded-lg border border-primary-200 bg-primary-50 px-3 py-1.5">
                   <Link2 className="w-3.5 h-3.5 text-primary-600 shrink-0" />
                   <span className="text-caption text-primary-800">Gabungan dari:</span>
-                  {mergedFromIds.map((sid) => (
+                  {mergedFromIds.map((sourceId) => (
                     <button
-                      key={sid}
+                      key={sourceId}
                       type="button"
-                      onClick={() => onScrollToTx(sid)}
+                      onClick={() => onScrollToTx(sourceId)}
                       className="text-caption font-semibold tabular-nums text-primary-700 hover:text-primary-800 hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 rounded px-0.5"
                     >
-                      #{sid}
+                      #{sourceId}
                     </button>
                   ))}
                 </div>
               )}
-              {isMergedSource && tx.mergedIntoId !== null && (
+              {isMergedSource && transaction.mergedIntoId !== null && (
                 <button
                   type="button"
-                  onClick={() => onScrollToTx(tx.mergedIntoId!)}
+                  onClick={() => onScrollToTx(transaction.mergedIntoId!)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 px-3 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
                 >
                   <Link2 className="w-3.5 h-3.5 text-neutral-600" />
                   <span className="text-caption text-neutral-700">Tergabung ke</span>
                   <span className="text-caption font-semibold tabular-nums text-primary-700">
-                    #{tx.mergedIntoId}
+                    #{transaction.mergedIntoId}
                   </span>
                 </button>
               )}
@@ -597,30 +604,30 @@ function TransactionRow({
 
           <div className="rounded-lg border border-neutral-200/60 bg-white p-3">
             <ul className="text-body-sm space-y-1.5 mb-3">
-              {tx.items.map((it) => (
-                <ItemLine key={it.id} item={it} />
+              {transaction.items.map((item) => (
+                <ItemLine key={item.id} item={item} />
               ))}
               {/* Merge target: tampilkan item dari tiap pesanan yang digabung ke Tx ini,
                   dipisah divider "dari #N" supaya kasir lihat asal tiap item +
                   jumlah item rekonsiliasi ke subtotal aggregate di bawah. */}
-              {mergedSources.map((src) => (
-                <Fragment key={`src-${src.id}`}>
+              {mergedSources.map((source) => (
+                <Fragment key={`src-${source.id}`}>
                   <li
                     className="flex items-center gap-2 pt-1.5 select-none"
-                    aria-label={`Item dari transaksi #${src.id}`}
+                    aria-label={`Item dari transaksi #${source.id}`}
                   >
                     <span className="h-px flex-1 bg-primary-200/70" />
                     <span className="text-caption font-medium text-primary-700 shrink-0">
-                      dari #{src.id}
+                      dari #{source.id}
                     </span>
                     <span className="h-px flex-1 bg-primary-200/70" />
                   </li>
-                  {src.items.map((it) => (
-                    <ItemLine key={it.id} item={it} />
+                  {source.items.map((item) => (
+                    <ItemLine key={item.id} item={item} />
                   ))}
                 </Fragment>
               ))}
-              {tx.items.length === 0 && mergedSources.length === 0 && (
+              {transaction.items.length === 0 && mergedSources.length === 0 && (
                 <li className="text-caption text-neutral-500 italic">
                   Tidak ada item (sudah di-merge ke parent).
                 </li>
@@ -628,44 +635,44 @@ function TransactionRow({
             </ul>
             <div className="text-body-sm text-neutral-700 space-y-0.5 pt-3 border-t border-neutral-100 tabular-nums">
               <Row label="Subtotal" value={formatCurrency(displaySubtotal)} />
-              {tx.discountAmount > 0 && (
+              {transaction.discountAmount > 0 && (
                 <Row
                   label="Diskon"
-                  value={`− ${formatCurrency(tx.discountAmount)}`}
+                  value={`− ${formatCurrency(transaction.discountAmount)}`}
                   tone="warning"
                 />
               )}
-              {tx.taxAmount > 0 && (
-                <Row label="PB1 10%" value={formatCurrency(tx.taxAmount)} />
+              {transaction.taxAmount > 0 && (
+                <Row label="PB1 10%" value={formatCurrency(transaction.taxAmount)} />
               )}
               <div className="pt-1.5 mt-1 border-t border-neutral-100">
-                <Row label="Total" value={formatCurrency(tx.total)} bold />
+                <Row label="Total" value={formatCurrency(transaction.total)} bold />
               </div>
             </div>
 
             {/* REV 2.5: payments breakdown - tampil di expanded body untuk split tender
                 detail (header cuma compact summary). */}
-            {tx.payments.length > 0 && (
+            {transaction.payments.length > 0 && (
               <div className="mt-3 pt-3 border-t border-neutral-100">
                 <p className="text-label text-neutral-600 mb-1.5">
-                  Pembayaran ({tx.payments.length} slice
-                  {tx.payments.length > 1 ? ' - split tender' : ''})
+                  Pembayaran ({transaction.payments.length} slice
+                  {transaction.payments.length > 1 ? ' - split tender' : ''})
                 </p>
                 <ul className="space-y-1 text-body-sm tabular-nums">
-                  {tx.payments.map((p, idx) => (
+                  {transaction.payments.map((payment, index) => (
                     <li
-                      key={p.id}
+                      key={payment.id}
                       className="flex justify-between text-neutral-800"
                     >
                       <span className="text-neutral-700">
-                        #{idx + 1} · {labelForMethod(p.method)}
-                        {p.bank && (
+                        #{index + 1} · {labelForMethod(payment.method)}
+                        {payment.bank && (
                           <Badge tone="neutral" size="sm" className="ml-1.5">
-                            {p.bank}
+                            {payment.bank}
                           </Badge>
                         )}
                       </span>
-                      <span className="font-medium">{formatCurrency(p.amount)}</span>
+                      <span className="font-medium">{formatCurrency(payment.amount)}</span>
                     </li>
                   ))}
                 </ul>
@@ -686,8 +693,8 @@ function TransactionRow({
  *  punya selections (pre-REV 2.10). */
 function ItemLine({ item }: { item: Transaction['items'][number] }) {
   const selections = item.selections ?? []
-  const slotChoices = selections.filter((s) => !s.isPreference)
-  const preferences = selections.filter((s) => s.isPreference)
+  const slotChoices = selections.filter((selection) => !selection.isPreference)
+  const preferences = selections.filter((selection) => selection.isPreference)
   const hasSelections = selections.length > 0
 
   return (
@@ -702,9 +709,9 @@ function ItemLine({ item }: { item: Transaction['items'][number] }) {
         {/* REV 2.10: slot paket (chosenLabel per groupOrSlotLabel) */}
         {slotChoices.length > 0 && (
           <span className="mt-0.5 flex flex-wrap gap-1">
-            {slotChoices.map((s, i) => (
-              <Badge key={`slot-${i}`} tone="primary" size="sm">
-                {s.groupOrSlotLabel}: {s.chosenLabel}
+            {slotChoices.map((selection, index) => (
+              <Badge key={`slot-${index}`} tone="primary" size="sm">
+                {selection.groupOrSlotLabel}: {selection.chosenLabel}
               </Badge>
             ))}
           </span>
@@ -712,9 +719,9 @@ function ItemLine({ item }: { item: Transaction['items'][number] }) {
         {/* REV 2.10: free-preference (mis. "Suhu: Dingin") */}
         {preferences.length > 0 && (
           <span className="mt-0.5 flex flex-wrap gap-1">
-            {preferences.map((s, i) => (
-              <Badge key={`pref-${i}`} tone="neutral" size="sm">
-                {s.groupOrSlotLabel}: {s.chosenLabel}
+            {preferences.map((selection, index) => (
+              <Badge key={`pref-${index}`} tone="neutral" size="sm">
+                {selection.groupOrSlotLabel}: {selection.chosenLabel}
               </Badge>
             ))}
           </span>
