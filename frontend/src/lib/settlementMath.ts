@@ -9,3 +9,12 @@ export function settlementExpected(
 ): number {
   return code === 'cash' ? system + openingCashTotal : system
 }
+
+// Batas atas nominal uang per metode = 10 juta rupiah.
+export const MAX_SETTLEMENT_COUNT = 10000000
+
+/** Rapikan input uang ke rentang aman 0..MAX: tolak minus & nominal kelewat besar. */
+export function clampCount(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0
+  return Math.min(Math.round(value), MAX_SETTLEMENT_COUNT)
+}

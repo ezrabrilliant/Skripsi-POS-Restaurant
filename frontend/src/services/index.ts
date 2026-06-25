@@ -1,5 +1,5 @@
-// REV 2.11 services index. Drop: rawMaterialsService, vendorService, purchaseService,
-// unitService (belanja/vendor/raw-materials subsystem removed).
+// Pintu kumpulan: meng-ekspor ulang service-service supaya bisa diimpor dari satu
+// tempat (mis. `import { menuService } from '@/services'`).
 export * from './authService'
 export * from './menuService'
 export * from './portionService'

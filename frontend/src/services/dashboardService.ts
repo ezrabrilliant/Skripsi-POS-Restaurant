@@ -1,13 +1,24 @@
-// Service modul dashboard. REV 2.6: 3 endpoint per role + shape dinamis.
+// ============================================================
+// dashboardService — "loket" untuk Laporan & Ringkasan (Beranda)
+// ============================================================
 //
-// - getOwnerReport(query): owner-only, full financial report dengan period filter.
-//   revenue.byMethod jadi MethodTotalEntry[] (sebelumnya MethodTotals fixed 6 key).
-// - getCashierDashboard(): owner + kasir, ringkasan today + active shift.
-//   today.byMethod jadi MethodTotalEntry[].
-// - getWaiterDashboard(): semua role, portion + raw materials reminder + active shifts today.
+// Loket yang mengambil angka-angka ringkasan untuk ditampilkan di Beranda tiap
+// peran. Server yang menghitung; loket ini cuma membawanya ke layar.
 //
-// BankBreakdownEntry.method generic string supaya support method requiresBank
-// custom (mis. shopeepay) - bukan hanya 'edc' | 'transfer' hardcoded.
+//   Pemilik — laporan keuangan lengkap (omzet, laba, pengeluaran) + analitik
+//             (menu terlaris, tren, performa kasir).
+//   Kasir   — ringkasan penjualan hari ini + shift yang sedang berjalan.
+//   Pelayan — pengingat stok menipis + shift yang sedang buka.
+//
+// Di bawah ada banyak "bentuk data" (interface). Itu cuma daftar isi tiap laporan,
+// supaya layar tahu kolom apa saja yang akan diterima. Fungsi yang benar-benar
+// memanggil server ada di paling bawah (cari "const dashboardService").
+//
+// Istilah:
+//   - "omzet" (revenue) = total uang masuk dari penjualan.
+//   - "modal" / "COGS" = harga pokok barang yang terjual (untuk hitung laba).
+//   - "laba" (profit) = omzet dikurangi semua pengeluaran.
+//   - "ATV" = rata-rata nilai belanja per transaksi.
 
 import api from '@/lib/api'
 import type {
@@ -18,7 +29,7 @@ import type {
 } from '@/types'
 
 // ============================================================
-// Common types
+// Bentuk data: dipakai bersama
 // ============================================================
 
 export interface ReminderCounts {
@@ -26,7 +37,7 @@ export interface ReminderCounts {
 }
 
 // ============================================================
-// Owner
+// Bentuk data: Beranda Pemilik
 // ============================================================
 
 export type DashboardPeriodType = 'today' | 'month' | 'year' | 'custom'
@@ -41,15 +52,14 @@ export interface OwnerReport {
   revenue: {
     total: number
     transactionCount: number
-    /** REV 2.6: dinamis per payment method code (sorted descending by total). */
+    // Rincian omzet per metode bayar (urut dari yang terbesar).
     byMethod: MethodTotalEntry[]
-    /** REV 2.6: method generic string - semua payment_method.code yang
-     * `requiresBank=true` dan punya transaksi di periode. */
+    // Rincian per bank, untuk metode yang lewat bank (mis. kartu/transfer).
     bankBreakdown: BankBreakdownEntry[]
   }
   expense: {
     cogsTotal: number
-    // REV 2.12: PB1 ditanggung resto (Σ taxBorneAmount). Dikurangkan ke laba.
+    // Pajak PB1 yang ditanggung warung. Ikut mengurangi laba.
     pb1BorneTotal: number
     billTotal: number
     total: number
@@ -68,7 +78,7 @@ export interface OwnerReportQuery {
 }
 
 // ============================================================
-// Cashier
+// Bentuk data: Beranda Kasir
 // ============================================================
 
 export interface CashierTopMenu {
@@ -93,10 +103,10 @@ export interface CashierDashboard {
   today: {
     revenue: number
     transactionCount: number
-    /** REV 2.6: dinamis per payment method code. */
+    // Rincian per metode bayar.
     byMethod: MethodTotalEntry[]
     openTransactionCount: number
-    /** REV 2.13: kartu ringan kasir. topMenus TANPA cost/laba (owner-only). */
+    // Menu terlaris hari ini — tanpa angka modal/laba (itu khusus pemilik).
     topMenus: CashierTopMenu[]
     itemCount: number
     atv: number
@@ -106,7 +116,7 @@ export interface CashierDashboard {
 }
 
 // ============================================================
-// Owner analytics REV 2.13 (tab Menu / Tren / Kasir)
+// Bentuk data: Analitik Pemilik (tab Menu / Tren / Kasir)
 // ============================================================
 
 export interface MenuPerfRow {
@@ -177,7 +187,7 @@ export interface OwnerStaff {
 }
 
 // ============================================================
-// Waiter
+// Bentuk data: Beranda Pelayan
 // ============================================================
 
 export interface WaiterDashboardPortionSample {
@@ -203,10 +213,11 @@ export interface WaiterDashboard {
 }
 
 // ============================================================
-// Service
+// Fungsi yang memanggil server
 // ============================================================
 
 export const dashboardService = {
+  // Laporan keuangan lengkap pemilik untuk satu periode (hari/bulan/tahun/bebas).
   getOwnerReport: async (query: OwnerReportQuery = {}): Promise<OwnerReport> => {
     const res = await api.get<ApiResponse<{ report: OwnerReport }>>('/dashboard/owner', {
       params: query,
@@ -214,7 +225,7 @@ export const dashboardService = {
     return res.data.data.report
   },
 
-  // REV 2.13: 3 endpoint analitik owner (lazy-load per tab).
+  // Analitik pemilik: menu terlaris + laba per kategori. Diambil saat tab dibuka.
   getOwnerMenuPerformance: async (query: OwnerReportQuery = {}): Promise<MenuPerformance> => {
     const res = await api.get<ApiResponse<MenuPerformance>>('/dashboard/owner/menu-performance', {
       params: query,
@@ -222,21 +233,25 @@ export const dashboardService = {
     return res.data.data
   },
 
+  // Analitik pemilik: tren omzet dari waktu ke waktu + jam-jam paling ramai.
   getOwnerTrend: async (query: OwnerReportQuery = {}): Promise<OwnerTrend> => {
     const res = await api.get<ApiResponse<OwnerTrend>>('/dashboard/owner/trend', { params: query })
     return res.data.data
   },
 
+  // Analitik pemilik: performa tiap kasir + riwayat setoran akhir hari.
   getOwnerStaff: async (query: OwnerReportQuery = {}): Promise<OwnerStaff> => {
     const res = await api.get<ApiResponse<OwnerStaff>>('/dashboard/owner/staff', { params: query })
     return res.data.data
   },
 
+  // Ringkasan kasir: penjualan hari ini + shift yang sedang berjalan.
   getCashierDashboard: async (): Promise<CashierDashboard> => {
     const res = await api.get<ApiResponse<{ dashboard: CashierDashboard }>>('/dashboard/cashier')
     return res.data.data.dashboard
   },
 
+  // Ringkasan pelayan: pengingat stok menipis + shift yang sedang buka.
   getWaiterDashboard: async (): Promise<WaiterDashboard> => {
     const res = await api.get<ApiResponse<{ dashboard: WaiterDashboard }>>('/dashboard/waiter')
     return res.data.data.dashboard

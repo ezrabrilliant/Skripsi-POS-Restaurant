@@ -1,12 +1,25 @@
-// Service modul transactions. REV 2.5:
-//   - Drop split (split bill multi-party - schema partyId dihapus, lihat
-//     docs/knowledge/SPLIT-MERGE-PATTERNS.md untuk justifikasi konteks Indo).
-//   - Replace pay (single method) → addPayment + removePayment untuk support
-//     Split Tender (1 Tx multi-method via TransactionPayment table).
-//   - mergeBills tetap; di REV 2.5 juga dipakai untuk Combine Tables inter-table
-//     (UI trigger baru di TablesPage + PaymentModal, logika backend identik).
-//   - createTransaction tetap REV 2.3 auto-resolve shift dari single active shift
-//     system-wide (frontend tidak kirim shiftId; backend 409 kalau 0 atau 2+ active).
+// ============================================================
+// transactionService — "loket" untuk semua urusan PESANAN
+// ============================================================
+//
+// Anggap file ini seperti loket yang melayani semua permintaan soal pesanan.
+// Saat layar perlu bikin pesanan, menambah item, atau membayar, ia menyerahkan
+// tugasnya ke loket ini. Loket yang mengetuk server lalu membawa kembali
+// hasilnya — layar tidak berbicara ke server sendiri.
+//
+// Isi file (tiap baris = satu permintaan yang bisa diajukan ke server):
+//   Melihat  — list, listByTable, byId
+//   Memesan  — create, addItems
+//   Mengubah — updateItem, deleteItem, changeItemVariant
+//   Membayar — addPayment, removePayment
+//   Meja     — merge (gabung), unmerge (lepas)
+//   Batal    — void
+//
+// Beberapa istilah yang sering muncul:
+//   - "pesanan" / "transaksi" = satu bon/tagihan.
+//   - "item" = satu baris menu di dalam pesanan.
+//   - "makan di tempat" (dineIn) pakai meja; "bungkus" (takeaway) tidak.
+//   - "shift" = sesi kerja kasir (buka kas sampai tutup kas).
 
 import api from '@/lib/api'
 import type {
@@ -17,33 +30,31 @@ import type {
   TransactionStatus,
 } from '@/types'
 
+// Satu baris menu yang dipesan. Dipakai saat membuat pesanan baru atau menambah item.
 export interface OrderItemInput {
   menuId: number
   qty: number
-  /** LEGACY (pre-REV 2.10): paket berbasis NAMA. Dipertahankan optional untuk
-   * backward-compat sampai POS di-refactor ke variantId/paketChoices. */
+  // Cara lama menyimpan pilihan menu (berdasarkan nama). Masih disisakan supaya
+  // pesanan lama tetap terbaca; menu baru memakai variantId/paketChoices di bawah.
   subOptionsSelected?: Record<string, string>
-  /** REV 2.4: catatan per item (komunikasi customer → dapur). */
+  // Catatan per item dari pelanggan untuk dapur (mis. "tanpa sambal").
   notes?: string
-  /** REV 2.10: varian terpilih (menu kind=variant). null/undefined untuk
-   * simple + paket. Stok di-decrement ke variant.stockTargetMenuId. */
+  // Varian yang dipilih, mis. Ayam "Dada" vs "Paha". Kosong untuk menu biasa dan
+  // paket. Dari sinilah server tahu stok mana yang harus dikurangi.
   variantId?: number | null
-  /** REV 2.10: pilihan per slot paket kind=choice. Key = slot label
-   * (PaketComponent.label). targetMenuId = menu yang dipilih untuk slot;
-   * variantId = varian-nya kalau target adalah menu varian; chosenLabel =
-   * label opsi yang dipilih (audit display). Mirror orderItemSchema.paketChoices. */
+  // Untuk menu paket: isian tiap slot pilihan. Kuncinya = nama slot (mis. "Minuman");
+  // targetMenuId = menu yang dipilih untuk slot itu; variantId = variannya kalau
+  // menunya bervarian; chosenLabel = teks pilihan yang ditampilkan di struk.
   paketChoices?: Record<
     string,
     { targetMenuId: number; variantId?: number | null; chosenLabel: string }
   >
-  /** REV 2.10: free-preference (grup affectsVariant=false, mis. Suhu dingin/panas).
-   * Dicatat sebagai TransactionItemSelection isPreference=true - tidak pengaruh
-   * stok/harga. Mirror orderItemSchema.preferences. */
+  // Pilihan yang TIDAK mengubah harga atau stok, cuma dicatat (mis. suhu "dingin/panas").
   preferences?: { groupLabel: string; chosenLabel: string }[]
 }
 
-/** REV 2.3 shift-decoupling: shiftId TIDAK dikirim. Backend auto-resolve dari single
- * active shift system-wide. Backend throw 409 kalau 0 atau 2+ active shift. */
+// Data untuk membuat pesanan baru. Nomor shift tidak ikut dikirim — server otomatis
+// memakai shift yang sedang buka (ditolak kalau tidak ada, atau ada lebih dari satu).
 export interface CreateTransactionPayload {
   orderType: OrderType
   tableNumber?: number
@@ -54,24 +65,28 @@ export interface AddItemsPayload {
   items: OrderItemInput[]
 }
 
-/** REV 2.5: payload untuk POST /:id/payments (1 slice).
- * - bank wajib untuk method=edc atau transfer (validasi Zod superRefine backend).
- * - discountAmount hanya valid kalau payments[] empty (first slice). Default 0. */
+// Data satu kali pembayaran. Pelanggan boleh bayar sekaligus, atau dicicil beberapa kali.
 export interface AddPaymentPayload {
   method: PaymentMethod
+  // Wajib diisi kalau metodenya lewat bank (mis. kartu/EDC atau transfer).
   bank?: string
   amount: number
+  // Uang tunai yang diterima dari pelanggan, dipakai menghitung kembalian di struk.
+  // Khusus pembayaran tunai.
+  cashReceived?: number
+  // Potongan harga. Hanya boleh di pembayaran pertama.
   discountAmount?: number
-  /** REV 2.12: id pesanan intra-meja yang digabung saat bayar (atomik di backend). */
+  // Pesanan lain di meja yang sama yang ikut digabung dan dibayar sekaligus.
   mergeSourceIds?: number[]
 }
 
+// Saringan saat mengambil daftar pesanan (untuk halaman Riwayat / POS).
 export interface ListTransactionsQuery {
   status?: TransactionStatus
   shiftId?: number
   orderType?: OrderType
   date?: string
-  /** REV 2.x: date-range Riwayat. Kalau diisi, diprioritaskan di atas `date`. */
+  // Rentang tanggal untuk halaman Riwayat. Kalau diisi, dipakai daripada `date`.
   fromDate?: string
   toDate?: string
 }
@@ -82,6 +97,10 @@ export interface MergePayload {
 }
 
 export const transactionService = {
+  // --- Melihat pesanan ---------------------------------------
+
+  // Ambil daftar pesanan. Bisa disaring: status, shift, jenis (makan di
+  // tempat/bungkus), satu tanggal, atau rentang tanggal.
   list: async (query: ListTransactionsQuery = {}): Promise<Transaction[]> => {
     const params: Record<string, string | number> = {}
     if (query.status) params.status = query.status
@@ -96,9 +115,8 @@ export const transactionService = {
     return res.data.data.transactions
   },
 
-  /** REV 2.4: fetch semua transaksi dineIn di meja tertentu (untuk POS view-mode
-   * multi-Pesanan). Backend implicit filter: orderType=dineIn, mergedIntoId=null.
-   * Result orderBy createdAt ASC (Pesanan #1 = paling lama). */
+  // Ambil semua pesanan makan-di-tempat di satu meja. Dipakai tampilan POS yang
+  // bisa berisi beberapa pesanan dalam satu meja. Urut dari yang paling lama.
   listByTable: async (
     tableNumber: number,
     status?: TransactionStatus,
@@ -112,11 +130,15 @@ export const transactionService = {
     return res.data.data.transactions
   },
 
+  // Ambil detail lengkap satu pesanan (semua item + riwayat pembayarannya).
   byId: async (id: number): Promise<Transaction> => {
     const res = await api.get<ApiResponse<{ transaction: Transaction }>>(`/transactions/${id}`)
     return res.data.data.transaction
   },
 
+  // --- Memesan -----------------------------------------------
+
+  // Bikin pesanan baru dari isi keranjang.
   create: async (payload: CreateTransactionPayload): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       '/transactions',
@@ -125,6 +147,7 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
+  // Tambah item ke pesanan yang sudah ada (mis. tamu menambah pesanan di meja yang sama).
   addItems: async (id: number, payload: AddItemsPayload): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${id}/items`,
@@ -133,7 +156,10 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.4: hapus single item dari Tx open. Backend reverse stock + audit log + recompute subtotal. */
+  // --- Mengubah item -----------------------------------------
+
+  // Hapus satu item dari pesanan yang belum dibayar. Server otomatis mengembalikan
+  // stoknya dan menghitung ulang total.
   deleteItem: async (transactionId: number, itemId: number): Promise<Transaction> => {
     const res = await api.delete<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${transactionId}/items/${itemId}`,
@@ -141,8 +167,8 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.4: update item qty atau notes. Setidaknya salah satu field harus disertakan.
-   * Backend adjust stock decrement secara delta saat qty berubah. */
+  // Ubah jumlah atau catatan satu item. Isi minimal salah satu. Kalau jumlahnya
+  // berubah, stok ikut menyesuaikan.
   updateItem: async (
     transactionId: number,
     itemId: number,
@@ -155,9 +181,9 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.14: ubah varian / pilihan paket item yang sudah ada (in-place).
-   * Backend reverse stok lama → re-resolve pilihan baru → apply stok baru +
-   * update harga/cost/subtotal + ganti selections. Open Tx only. */
+  // Ganti varian / isi paket sebuah item yang sudah ada (mis. Dada -> Paha). Server
+  // mengembalikan stok pilihan lama, lalu memakai stok pilihan baru, dan harga ikut
+  // diperbarui. Hanya untuk pesanan yang belum dibayar.
   changeItemVariant: async (
     transactionId: number,
     itemId: number,
@@ -177,10 +203,12 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.5: POST /transactions/:id/payments - tambah 1 payment slice.
-   * Single tender: 1x call dengan amount = total.
-   * Split tender:  Nx call sampai sum payments >= total.
-   * Backend auto-set status=paid + cascade ke mergedFrom saat sum payments >= total. */
+  // --- Membayar ----------------------------------------------
+
+  // Catat satu pembayaran.
+  //   - Bayar sekaligus: panggil sekali, jumlahnya = total.
+  //   - Bayar dicicil: panggil beberapa kali sampai jumlahnya menutup total.
+  // Begitu lunas, server otomatis menandai pesanan "sudah dibayar".
   addPayment: async (id: number, payload: AddPaymentPayload): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${id}/payments`,
@@ -189,8 +217,7 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.5: DELETE /transactions/:id/payments/:paymentId - hapus 1 slice.
-   * Hanya valid kalau Tx masih open. */
+  // Batalkan satu pembayaran yang tadi dicatat. Hanya boleh selama pesanan belum lunas.
   removePayment: async (id: number, paymentId: number): Promise<Transaction> => {
     const res = await api.delete<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${id}/payments/${paymentId}`,
@@ -198,6 +225,9 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
+  // --- Batal -------------------------------------------------
+
+  // Batalkan seluruh pesanan. Stok yang tadi dipakai dikembalikan.
   void: async (id: number): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${id}/void`,
@@ -205,9 +235,12 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.5: Combine Tables (inter-table) atau Add Round intra-table (REV 2.4).
-   * Source Tx mendapat mergedIntoId=targetId. Validasi backend: same shift,
-   * semua status=open, belum merged ke lain. */
+  // --- Gabung meja -------------------------------------------
+
+  // Gabungkan beberapa pesanan jadi satu — dipakai untuk gabung meja, atau menambah
+  // pesanan ke meja yang sama. Pesanan asal "menempel" ke pesanan tujuan. Server
+  // memeriksa: harus shift yang sama, semua belum dibayar, dan belum pernah digabung
+  // ke pesanan lain.
   merge: async (payload: MergePayload): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       '/transactions/merge',
@@ -216,10 +249,9 @@ export const transactionService = {
     return res.data.data.transaction
   },
 
-  /** REV 2.5: Reverse merge - lepas source Tx kembali jadi standalone.
-   * Validasi backend: source mergedIntoId !== null, source AND target status=open,
-   * target.payments.length === 0 (belum ada slice; aggregate belum locked).
-   * Return target Tx terbaru (subtotal aggregate sudah recompute kalau diquery ulang). */
+  // Lepas lagi pesanan yang tadi digabung supaya berdiri sendiri. Server memeriksa:
+  // pesanan asal memang sedang digabung, asal dan tujuan belum dibayar, dan pesanan
+  // tujuan belum punya pembayaran apa pun.
   unmerge: async (sourceId: number): Promise<Transaction> => {
     const res = await api.post<ApiResponse<{ transaction: Transaction }>>(
       `/transactions/${sourceId}/unmerge`,
