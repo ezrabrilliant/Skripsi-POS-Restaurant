@@ -1,6 +1,7 @@
-// Routes modul menus. REV 2.3 permission matrix:
-//   - GET (list/detail) -> public; semua role butuh lihat menu untuk POS.
-//   - POST / PUT / DELETE / reactivate -> owner only (CRUD master).
+// Daftar alamat (URL) untuk menu. File ini cuma menyambungkan tiap alamat ke
+// fungsi yang menanganinya, sekaligus mengatur siapa yang boleh mengaksesnya:
+//   - Melihat daftar/rincian menu -> boleh siapa saja (semua butuh lihat menu).
+//   - Menambah/mengubah/menyembunyikan menu -> hanya pemilik (owner).
 
 import { Router } from 'express';
 import { UserRole } from '@prisma/client';
@@ -19,14 +20,16 @@ import { uploadMiddleware, handleUploadImage } from './menus.upload';
 
 const router = Router();
 
-// Public reads (soft auth: owner token → cost included; anon/POS → cost omitted)
+// Melihat menu: boleh tanpa login. Kalau yang membuka pemilik (token dikenali),
+// harga modal ikut dikirim; kalau bukan, modal disembunyikan.
 router.get('/', authenticateOptional, handleList);
 router.get('/:id', authenticateOptional, handleDetail);
 
-// Owner-only riwayat modal (path distinct dari '/:id' jadi ordering aman)
+// Riwayat modal: khusus pemilik. Alamatnya sengaja dibedakan dari '/:id' biasa
+// supaya tidak tertukar.
 router.get('/:id/cost-history', authenticate, requireRole(UserRole.owner), handleCostHistory);
 
-// Owner-only mutations
+// Mengubah data menu: semuanya khusus pemilik (harus login + peran owner).
 router.post(
   '/upload-image',
   authenticate,

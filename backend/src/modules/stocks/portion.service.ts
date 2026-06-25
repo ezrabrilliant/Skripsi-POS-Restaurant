@@ -4,8 +4,8 @@
 //   - Auto-snapshot opening_qty_today: dipicu lazy saat list/detail dipanggil di
 //     hari baru (open_qty_date < today). Single bulk UPDATE menyalin current_qty
 //     ke opening_qty_today untuk semua PortionStock yang belum di-snapshot.
-//   - Restock pagi: WAJIB kelipatan 5 (validasi di schema). Batch update + audit.
-//   - Barang masuk (restock darurat tengah hari): kelipatan bebas, satu item per call.
+//   - Restock pagi: qty bebas (kelipatan 5 cuma saran di pre-fill UI). Batch update + audit.
+//   - Barang masuk (restock darurat tengah hari): qty bebas, satu item per call.
 //   - Opname: bandingkan qtyFisik vs currentQty per item, hanya buat audit log
 //     untuk item yang punya selisih (efisiensi).
 //   - Mark habis: shortcut set currentQty=0, audit reason=manualAdjust.
@@ -34,6 +34,8 @@ export interface PortionStockView {
   menuId: number;
   menuName: string;
   category: string;
+  // Foto menu untuk ditampilkan di daftar stok (sama seperti di halaman Menu). null = belum berfoto.
+  imageUrl: string | null;
   // REV 2.8.1: daftar kini menampilkan SEMUA menu, jadi tipe-nya disertakan untuk
   // filter (portion = tracked stok porsi; linked = ikut stok menu lain; nonStock = tak di-track).
   stockType: StockType;
@@ -81,13 +83,14 @@ function toPortionStockView(
     menuId: stock.menuId,
     menuName: stock.menu.name,
     category: stock.menu.category,
+    imageUrl: stock.menu.imageUrl,
     stockType: stock.menu.stockType,
     currentQty: stock.currentQty,
     minStock: stock.minStock,
     openingQtyToday: stock.openingQtyToday,
     openingQtyDate: stock.openingQtyDate.toISOString().substring(0, 10),
     suggestedRestockMorning: suggestedRestock(stock.currentQty, stock.minStock),
-    isLow: stock.currentQty <= stock.minStock,
+    isLow: stock.currentQty < stock.minStock,
     updatedAt: stock.updatedAt.toISOString(),
     lastStockedAt: lastStockedAt ? lastStockedAt.toISOString() : null,
   };
@@ -101,19 +104,20 @@ function toMenuStockView(menu: MenuWithStock, lastStockedAt: Date | null): Porti
   // "Tracked" ditentukan stockType, BUKAN ada/tidaknya baris PortionStock. Baris stok
   // nyasar di menu non-portion (data lama) diabaikan supaya tampilan konsisten dgn tipe.
   const tracked = menu.stockType === StockType.portion;
-  const ps = tracked ? menu.portionStock : null;
+  const portionStock = tracked ? menu.portionStock : null;
   return {
     menuId: menu.id,
     menuName: menu.name,
     category: menu.category,
+    imageUrl: menu.imageUrl,
     stockType: menu.stockType,
-    currentQty: ps ? ps.currentQty : null,
-    minStock: ps ? ps.minStock : null,
-    openingQtyToday: ps ? ps.openingQtyToday : null,
-    openingQtyDate: ps ? ps.openingQtyDate.toISOString().substring(0, 10) : null,
-    suggestedRestockMorning: ps ? suggestedRestock(ps.currentQty, ps.minStock) : 0,
-    isLow: ps ? ps.currentQty <= ps.minStock : false,
-    updatedAt: (ps ? ps.updatedAt : menu.updatedAt).toISOString(),
+    currentQty: portionStock ? portionStock.currentQty : null,
+    minStock: portionStock ? portionStock.minStock : null,
+    openingQtyToday: portionStock ? portionStock.openingQtyToday : null,
+    openingQtyDate: portionStock ? portionStock.openingQtyDate.toISOString().substring(0, 10) : null,
+    suggestedRestockMorning: portionStock ? suggestedRestock(portionStock.currentQty, portionStock.minStock) : 0,
+    isLow: portionStock ? portionStock.currentQty < portionStock.minStock : false,
+    updatedAt: (portionStock ? portionStock.updatedAt : menu.updatedAt).toISOString(),
     lastStockedAt: tracked && lastStockedAt ? lastStockedAt.toISOString() : null,
   };
 }
@@ -231,7 +235,7 @@ export async function getPortionStockDetail(
 // Write operations
 // ============================================================
 
-/// Restock pagi batch. Validasi kelipatan 5 sudah ada di schema. Semua dalam
+/// Restock pagi batch. Qty bebas (kelipatan 5 hanya saran di pre-fill UI). Semua dalam
 /// satu transaction supaya kalau ada menuId tidak valid, semua di-rollback.
 export async function restockMorning(
   userId: number,

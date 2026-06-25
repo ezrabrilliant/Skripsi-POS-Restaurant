@@ -20,6 +20,7 @@ import billRoutes from './modules/bills/bills.routes';
 import banksRoutes from './modules/banks/banks.routes';
 import paymentMethodsRoutes from './modules/payment-methods/payment-methods.routes';
 import settingsRoutes from './modules/settings/settings.routes';
+import waitingRoutes from './modules/waiting/waiting.routes';
 // REV 2.2: modul `tables` dihapus (table number jadi field di Transaction, 9 meja fixed)
 // REV 2.2: modul `expenses` dihapus (split jadi `purchases` di Phase 7 + `bills` di Phase 8)
 // REV 2.11: modul `vendors` + `purchases` + `units` dihapus (belanja/raw-materials
@@ -51,6 +52,7 @@ export function createApp() {
   app.use('/api/banks', banksRoutes);
   app.use('/api/payment-methods', paymentMethodsRoutes);
   app.use('/api/settings', settingsRoutes);
+  app.use('/api/waiting', waitingRoutes);
   app.use('/api/dashboard', dashboardRoutes);
 
   // Penangan error harus paling akhir

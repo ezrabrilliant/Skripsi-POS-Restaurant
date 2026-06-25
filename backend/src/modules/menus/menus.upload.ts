@@ -1,6 +1,7 @@
-// Image upload handler untuk menu. Menerima multipart file (jpg/png/webp/gif),
-// auto-resize max 800px + convert ke WebP quality 80 via sharp, simpan ke
-// frontend/public/menu/ supaya konsisten dengan path image existing.
+// Pengunggah foto menu. Tugasnya: menerima satu file foto (JPG/PNG/WebP/GIF),
+// mengecilkannya supaya ukurannya tidak berlebihan (maksimal 800 piksel) dan
+// menyeragamkan formatnya, lalu menyimpannya ke folder foto menu. Nama file
+// dibuat dari nama menu supaya rapi dan tidak saling menimpa.
 
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import multer, { MulterError } from 'multer';
@@ -11,7 +12,9 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { AppError } from '../../utils/errors';
 import { sendSuccess } from '../../utils/response';
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+// Batas ukuran file foto yang boleh diunggah: 5 MB.
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
+// Jenis file foto yang diizinkan.
 const ALLOWED_MIME = new Set([
   'image/jpeg',
   'image/jpg',
@@ -20,16 +23,17 @@ const ALLOWED_MIME = new Set([
   'image/gif',
 ]);
 
-// Resolusi relatif dari backend cwd (`<root>/backend`) ke `<root>/frontend/public/menu`.
-// Konsisten dengan path image existing yang di-serve oleh Vite/PWA.
+// Folder tempat menyimpan foto menu, mengikuti lokasi foto-foto menu yang sudah ada.
 const UPLOAD_DIR = path.resolve(process.cwd(), '../frontend/public/menu');
 
-// Pastikan direktori upload ada saat modul dimuat
+// Pastikan folder fotonya ada sejak awal. Kalau gagal dibuat di sini, dibiarkan
+// dulu — nanti saat unggah pertama, error-nya akan muncul dengan jelas.
 fs.mkdir(UPLOAD_DIR, { recursive: true }).catch(() => {
-  // Silent - kalau gagal di sini, upload pertama akan menampilkan error proper.
+  // Sengaja dibiarkan: kegagalan akan ketahuan jelas saat unggah pertama.
 });
 
-// Multer config - memory storage supaya buffer langsung dipipe ke sharp.
+// Atur penerima file: foto ditampung sementara di memori dulu, supaya langsung
+// bisa dikecilkan sebelum disimpan ke folder.
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE },
@@ -47,10 +51,9 @@ const upload = multer({
   },
 });
 
-/**
- * Middleware wrapper untuk multer.single('file') yang menerjemahkan
- * MulterError (mis. LIMIT_FILE_SIZE) jadi AppError standar.
- */
+// Penerima file foto (mengambil satu file dari kolom bernama "file"). Kalau
+// gagal — misalnya fotonya kebesaran — pesan errornya diubah jadi pesan yang
+// mudah dimengerti, bukan pesan teknis.
 export const uploadMiddleware: RequestHandler = (req, res, next) => {
   const single = upload.single('file');
   single(req, res, (err) => {
@@ -65,6 +68,8 @@ export const uploadMiddleware: RequestHandler = (req, res, next) => {
   });
 };
 
+// Mengubah teks jadi bentuk aman untuk nama file (huruf kecil, spasi & tanda
+// baca jadi tanda hubung). Mengembalikan "menu" kalau hasilnya kosong.
 function slugify(text: string): string {
   return (
     text
@@ -76,7 +81,9 @@ function slugify(text: string): string {
   );
 }
 
+// Menyimpan foto menu yang diunggah, lalu memberi tahu layar alamat fotonya.
 export const handleUploadImage = asyncHandler(async (req: Request, res: Response) => {
+  // Tidak ada file yang dikirim -> tolak dengan pesan jelas.
   if (!req.file) {
     throw new AppError('File foto wajib di-upload (field: file)', 400);
   }
@@ -88,16 +95,18 @@ export const handleUploadImage = asyncHandler(async (req: Request, res: Response
 
   try {
     await sharp(req.file.buffer)
-      .rotate() // respect EXIF orientation (HP photos sering ter-rotate)
+      .rotate() // betulkan arah foto (foto dari HP sering miring/terputar)
       .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 80 })
       .toFile(targetPath);
   } catch {
+    // Filenya bukan gambar yang bisa diproses -> tolak dengan pesan jelas.
     throw new AppError(
       'Gagal memproses gambar. Pastikan file adalah gambar yang valid.',
       400,
     );
   }
 
+  // Mengembalikan: alamat foto yang sudah tersimpan, supaya layar bisa memakainya.
   sendSuccess(res, { imageUrl: `/menu/${filename}` }, 'Foto berhasil diunggah');
 });

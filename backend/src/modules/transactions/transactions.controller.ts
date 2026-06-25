@@ -95,7 +95,7 @@ export const handleRemovePayment = asyncHandler(async (req: Request, res: Respon
 export const handleVoid = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw unauthorized();
   const id = parseId(req.params.id);
-  const transaction = await transactionsService.voidTransaction(id, req.user.id);
+  const transaction = await transactionsService.voidTransaction(id, req.user.id, req.user.role);
   sendSuccess(res, { transaction }, 'Transaksi berhasil dibatalkan');
 });
 

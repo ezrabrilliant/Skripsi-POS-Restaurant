@@ -1,6 +1,7 @@
-// Zod schema untuk modul stocks/portion. REV 2.2:
-//   - Restock pagi WAJIB kelipatan 5 (formula resto: roundup((min-current)/5)*5).
-//   - Barang masuk (restock darurat) tidak wajib kelipatan 5 (emergency).
+// Zod schema untuk modul stocks/portion.
+//   - Restock pagi: qty bebas (bilangan bulat > 0). Kelipatan 5 hanya DISARANKAN
+//     lewat angka pre-fill di UI, tidak diwajibkan.
+//   - Barang masuk (restock darurat): qty bebas juga.
 //   - Opname: input qtyFisik per item, server hitung selisih sendiri.
 //   - Mark habis: shortcut UI untuk set qty=0.
 
@@ -10,11 +11,7 @@ const menuIdField = z.number().int().positive();
 
 export const restockMorningItemSchema = z.object({
   menuId: menuIdField,
-  qty: z
-    .number()
-    .int()
-    .positive('Qty restock harus > 0')
-    .refine((v) => v % 5 === 0, { message: 'Qty restock pagi harus kelipatan 5' }),
+  qty: z.number().int().positive('Qty restock harus > 0'),
 });
 
 export const restockMorningSchema = z.object({

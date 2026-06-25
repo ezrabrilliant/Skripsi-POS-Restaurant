@@ -7,6 +7,7 @@ import { parseId } from '../../utils/parseId';
 import { unauthorized } from '../../utils/errors';
 import {
   createSettlementSchema,
+  updateSettlementSchema,
   listSettlementsQuerySchema,
   previewQuerySchema,
 } from './settlements.schema';
@@ -42,6 +43,18 @@ export const handleDetail = asyncHandler(async (req: Request, res: Response) => 
   const id = parseId(req.params.id);
   const settlement = await settlementsService.getSettlementById(id);
   sendSuccess(res, { settlement }, 'Detail settlement');
+});
+
+export const handleUpdate = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user) throw unauthorized();
+  const id = parseId(req.params.id);
+  const { counts } = updateSettlementSchema.parse(req.body);
+  const settlement = await settlementsService.updateSettlementCounts(
+    id,
+    req.user.id,
+    counts,
+  );
+  sendSuccess(res, { settlement }, 'Setoran diperbarui');
 });
 
 export const handleReview = asyncHandler(async (req: Request, res: Response) => {

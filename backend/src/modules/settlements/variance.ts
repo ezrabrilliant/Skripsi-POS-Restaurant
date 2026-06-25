@@ -21,3 +21,28 @@ export function methodVariance(
 ): number {
   return counted - methodExpected(code, system, openingCashTotal);
 }
+
+/** Satu baris hitungan per metode bayar pada setoran. */
+export interface SettlementCountRow {
+  paymentMethodCode: string;
+  counted: number;
+  system: number;
+}
+
+/**
+ * Terapkan hasil hitung baru (dari owner saat edit) ke baris setoran yang sudah ada.
+ *   - Hanya mengubah `counted`; `system` (penjualan dari transaksi) TIDAK disentuh.
+ *   - Metode yang tidak disebut di `counts` mempertahankan counted lamanya.
+ *   - Code di `counts` yang tidak ada di setoran diabaikan (tidak menambah baris).
+ * Selisih dihitung ulang belakangan dari hasil ini (lihat methodVariance).
+ */
+export function applyCountsUpdate(
+  existingRows: SettlementCountRow[],
+  counts: Record<string, number>,
+): SettlementCountRow[] {
+  return existingRows.map((row) => ({
+    paymentMethodCode: row.paymentMethodCode,
+    system: row.system,
+    counted: counts[row.paymentMethodCode] ?? row.counted,
+  }));
+}

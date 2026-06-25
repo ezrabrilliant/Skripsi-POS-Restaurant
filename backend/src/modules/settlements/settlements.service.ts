@@ -26,7 +26,7 @@ import type {
   CreateSettlementInput,
   ListSettlementsQuery,
 } from './settlements.schema';
-import { methodExpected } from './variance';
+import { methodExpected, applyCountsUpdate } from './variance';
 
 // ============================================================
 // View shape (REV 2.6: dinamis array)
@@ -523,4 +523,48 @@ export async function reviewSettlement(id: number, reviewerId: number): Promise<
   });
   const bankBreakdown = await computeBankBreakdown(updated.date);
   return toSettlementView(updated, bankBreakdown);
+}
+
+// Owner mengoreksi hasil hitung uang fisik (counted) sebuah setoran yang sudah jadi.
+// Hanya `counted` per metode yang berubah; sisi `system` (penjualan dari transaksi) tetap.
+// Karena owner yang berwenang, edit ini sekaligus menandai setoran "sudah direview" oleh
+// owner pada waktu edit (jejak: reviewerId + reviewedAt).
+export async function updateSettlementCounts(
+  id: number,
+  ownerId: number,
+  counts: Record<string, number>,
+): Promise<SettlementView> {
+  const existing = await prisma.settlement.findUnique({
+    where: { id },
+    include: { methodCounts: true },
+  });
+  if (!existing) throw notFound('Settlement');
+
+  // Hitung counted baru per metode (system & susunan baris tidak berubah;
+  // code yang tidak ada di setoran diabaikan). Lihat applyCountsUpdate + test-nya.
+  const updatedRows = applyCountsUpdate(existing.methodCounts, counts);
+
+  await prisma.$transaction([
+    ...updatedRows.map((row) =>
+      prisma.settlementMethodCount.update({
+        where: {
+          settlementId_paymentMethodCode: {
+            settlementId: id,
+            paymentMethodCode: row.paymentMethodCode,
+          },
+        },
+        data: { counted: row.counted },
+      }),
+    ),
+    prisma.settlement.update({
+      where: { id },
+      data: {
+        status: SettlementStatus.reviewed,
+        reviewerId: ownerId,
+        reviewedAt: new Date(),
+      },
+    }),
+  ]);
+
+  return getSettlementById(id);
 }

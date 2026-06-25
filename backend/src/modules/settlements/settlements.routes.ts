@@ -1,6 +1,7 @@
 // Routes modul settlements. Permission per matrix REV 2.3:
 //   - GET /preview, POST /, GET /, GET /:id -> owner + kasir
 //     (kasir-malam-own enforcement inline di service untuk POST)
+//   - PUT /:id        (edit hasil hitung)   -> OWNER ONLY
 //   - PUT /:id/review                       -> OWNER ONLY
 
 import { Router } from 'express';
@@ -12,6 +13,7 @@ import {
   handleCreate,
   handleList,
   handleDetail,
+  handleUpdate,
   handleReview,
 } from './settlements.controller';
 
@@ -25,6 +27,7 @@ router.get('/preview', ownerOrCashier, handlePreview);
 router.post('/', ownerOrCashier, handleCreate);
 router.get('/', ownerOrCashier, handleList);
 router.get('/:id', ownerOrCashier, handleDetail);
+router.put('/:id', ownerOnly, handleUpdate);
 router.put('/:id/review', ownerOnly, handleReview);
 
 export default router;

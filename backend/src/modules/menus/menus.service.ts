@@ -1,11 +1,31 @@
-// Service modul menus. REV 2.2: 3 stockType (portion / linked / nonStock) +
-// subOptions JSON untuk paket. Sinkronisasi PortionStock saat:
-//   - create menu stockType=portion -> auto-create PortionStock {qty: 0, minStock}
-//   - update minStock pada menu portion -> sync ke PortionStock.minStock
-//   - update stockType beralih dari non-portion ke portion -> create PortionStock
-//   - update stockType beralih dari portion ke non-portion -> biarkan PortionStock
-//     (history tetap utuh; tidak akan auto-decrement lagi karena menu tidak portion)
-//   - soft delete (isActive=false) -> tidak menyentuh PortionStock
+// ============================================================
+// menus.service — "DAPUR" data menu
+// ============================================================
+//
+// File ini yang benar-benar mengambil & menyimpan data menu ke database.
+// Penghubung (menus.controller) cuma menerima permintaan dari layar, lalu
+// menyuruh file ini bekerja dan mengembalikan hasilnya.
+//
+// Isi file dibagi jadi beberapa bagian (cari tulisan "BAGIAN ..."):
+//   BAGIAN 1 — Bentuk data menu yang dikirim ke layar (perapian/mapper)
+//   BAGIAN 2 — Ambil daftar menu & satu menu
+//   BAGIAN 3 — Ambil rincian lengkap (varian, paket, pilihan)
+//   BAGIAN 4 — Riwayat perubahan harga modal
+//   BAGIAN 5 — Simpan menu lengkap (buat / ubah) beserta varian & paketnya
+//   BAGIAN 6 — Cara lama menyimpan menu sederhana (saat ini tidak dipakai)
+//   BAGIAN 7 — Nonaktifkan & aktifkan kembali menu
+//
+// Beberapa istilah yang sering muncul:
+//   - "stok porsi" (portion)  = menu yang stoknya dihitung butir per butir.
+//   - "stok ikut" (linked)    = menu yang stoknya menumpang ke menu lain.
+//   - "tanpa stok" (nonStock) = menu yang tidak dihitung stoknya.
+//   - "varian" = pilihan dari satu menu (mis. Ayam: Dada / Paha).
+//   - "paket"  = satu menu berisi beberapa item tetap + slot pilihan.
+//   - "modal" (cost) = harga pokok (COGS), hanya boleh dilihat pemilik (owner).
+//
+// Catatan stok porsi: saat menu porsi dibuat, "kartu stok" (PortionStock)
+// otomatis dibuatkan dengan isi 0. Kalau nanti menu berubah dari porsi jadi
+// bukan-porsi, kartu stoknya TIDAK dihapus supaya riwayatnya tetap utuh.
 
 import { Prisma, StockType, MenuKind } from '@prisma/client';
 import { prisma } from '../../config/prisma';
@@ -18,7 +38,10 @@ import type {
 } from './menus.schema';
 
 // ============================================================
-// Public response shape (mapper)
+// BAGIAN 1 — Bentuk data menu untuk layar (perapian/mapper)
+// Data dari database masih "mentah" (mis. harga berbentuk Decimal, tanggal
+// berbentuk objek). Bagian ini merapikannya jadi bentuk sederhana yang
+// gampang dipakai layar (harga jadi angka biasa, tanggal jadi teks).
 // ============================================================
 
 interface MenuPortionStockView {
@@ -33,10 +56,10 @@ export interface MenuView {
   id: number;
   name: string;
   category: string;
-  price: number; // konversi dari Decimal supaya frontend bisa pakai langsung
+  price: number; // harga jual, sudah jadi angka biasa (bukan format database)
   stockType: StockType;
-  kind: MenuKind; // REV 2.10: simple | variant | paket
-  posVisible: boolean; // REV 2.10: tampil di grid POS?
+  kind: MenuKind; // jenis menu: biasa / varian / paket
+  posVisible: boolean; // tampil di layar kasir? (SKU stok tersembunyi = false)
   minStock: number | null;
   imageUrl: string | null;
   subOptions: Prisma.JsonValue;
@@ -44,14 +67,18 @@ export interface MenuView {
   createdAt: string;
   updatedAt: string;
   portionStock: MenuPortionStockView | null;
-  // Hanya ada saat list dipanggil dengan includePopularity=true. Sum qty
-  // TransactionItem dari Tx status=paid + bukan source merge bill (all-time).
+  // Hanya terisi kalau daftar diminta sekalian dengan angka penjualan. Isinya
+  // total berapa porsi menu ini pernah terjual (dihitung dari pesanan yang
+  // sudah dibayar). Dipakai untuk mengurutkan menu terlaris di layar kasir.
   salesCount?: number;
 }
 
 type MenuWithStock = Prisma.MenuGetPayload<{ include: { portionStock: true } }>;
 
+// Merapikan satu menu mentah dari database jadi bentuk siap-pakai untuk layar.
 function toMenuView(menu: MenuWithStock): MenuView {
+  // Mengembalikan: satu menu rapi (harga jadi angka biasa, tanggal jadi teks,
+  // kartu stok ikut disertakan kalau menu ini memang dihitung stoknya).
   return {
     id: menu.id,
     name: menu.name,
@@ -79,13 +106,15 @@ function toMenuView(menu: MenuWithStock): MenuView {
 }
 
 // ============================================================
-// CRUD
+// BAGIAN 2 — Ambil daftar menu & satu menu
 // ============================================================
 
+// Mengambil daftar menu sesuai permintaan layar.
 export async function listMenus(query: ListMenuQuery, includeCost = false): Promise<MenuDetail[]> {
-  // REV 2.10: POS/public mode (includeHidden=false) → hanya posVisible=true.
-  // Owner mode (includeHidden=true) → semua menu termasuk SKU stok tersembunyi.
-  // activeOnly tetap berlaku independen (default true).
+  // Untuk layar kasir (includeHidden=false): tampilkan hanya menu yang memang
+  // muncul di kasir. Untuk pemilik (includeHidden=true): tampilkan SEMUA menu,
+  // termasuk SKU stok yang biasanya disembunyikan. Saringan "hanya yang aktif"
+  // tetap berlaku terpisah (defaultnya menyala).
   const menus = await prisma.menu.findMany({
     where: {
       isActive: query.activeOnly ? true : undefined,
@@ -96,9 +125,10 @@ export async function listMenus(query: ListMenuQuery, includeCost = false): Prom
     include: menuDetailInclude,
   });
 
-  // includePopularity: hitung sum qty per menuId dari TransactionItem yang
-  // transaksinya status=paid + mergedIntoId=null (exclude source merge supaya
-  // qty tidak double-count). Frontend pakai field ini untuk sort di POS.
+  // Kalau layar minta angka penjualan: hitung total porsi terjual per menu, hanya
+  // dari pesanan yang sudah dibayar. Pesanan yang sudah digabung ke meja lain tidak
+  // ikut dihitung supaya tidak terhitung dua kali. Layar kasir pakai angka ini
+  // untuk mengurutkan menu terlaris.
   let salesMap: Map<number, number> | null = null;
   if (query.includePopularity) {
     const grouped = await prisma.transactionItem.groupBy({
@@ -114,6 +144,8 @@ export async function listMenus(query: ListMenuQuery, includeCost = false): Prom
     salesMap = new Map(grouped.map((g) => [g.menuId, g._sum.qty ?? 0]));
   }
 
+  // Mengembalikan: daftar menu yang sudah rapi. Kalau tadi diminta, tiap menu
+  // juga membawa angka penjualannya (menu yang belum pernah terjual = 0).
   return menus.map((m) => {
     const detail = toMenuDetail(m, includeCost);
     if (salesMap) detail.salesCount = salesMap.get(m.id) ?? 0;
@@ -121,18 +153,26 @@ export async function listMenus(query: ListMenuQuery, includeCost = false): Prom
   });
 }
 
+// Mengambil satu menu berdasarkan nomornya (bentuk ringkas, tanpa varian/paket).
 export async function getMenuById(id: number, includeCost = false): Promise<MenuView> {
   const menu = await prisma.menu.findUnique({
     where: { id },
     include: { portionStock: true },
   });
+  // Tidak ketemu -> hentikan dengan pesan "Menu tidak ditemukan".
   if (!menu) throw notFound('Menu');
-  void includeCost; // cost tidak ada di MenuView (public base shape); param dipertahankan untuk paritas signature.
+  // Bentuk ringkas ini memang tidak memuat modal; penanda includeCost sengaja
+  // diabaikan di sini supaya bentuk pemanggilannya seragam dengan fungsi lain.
+  void includeCost;
+  // Mengembalikan: satu menu yang sudah rapi.
   return toMenuView(menu);
 }
 
 // ============================================================
-// REV 2.10 - Catalog detail (option groups + variants + paket)
+// BAGIAN 3 — Ambil rincian lengkap (varian, paket, pilihan)
+// Ini versi "lengkap" dari sebuah menu: ikut membawa kelompok pilihan,
+// daftar varian, dan komponen paket. Dipakai saat layar perlu menampilkan
+// atau menyunting menu varian/paket secara utuh.
 // ============================================================
 
 export interface MenuOptionDetail {
@@ -155,7 +195,7 @@ export interface MenuVariantDetail {
   costSourceMenuId: number | null;
   isActive: boolean;
   displayOrder: number;
-  // optionIds penyusun varian (untuk grup affectsVariant=true)
+  // Daftar pilihan yang menyusun varian ini (mis. "Dada" + "Bakar").
   optionIds: number[];
 }
 export interface PaketChoiceOptionDetail {
@@ -177,13 +217,17 @@ export interface PaketComponentDetail {
 }
 
 export interface MenuDetail extends MenuView {
-  // REV 2.11: modal (COGS) per menu - owner-only. Emit hanya saat includeCost=true.
+  // Harga modal (harga pokok) menu ini. Hanya ikut dikirim untuk pemilik (owner);
+  // untuk yang lain isinya kosong (null).
   cost: number | null;
   optionGroups: MenuOptionGroupDetail[];
   variants: MenuVariantDetail[];
   paketComponents: PaketComponentDetail[];
 }
 
+// Daftar "bawaan" yang ikut diambil saat mengambil rincian menu: kartu stok,
+// kelompok pilihan + pilihannya, varian, dan komponen paket — semuanya sudah
+// diurutkan sesuai urutan tampil.
 const menuDetailInclude = {
   portionStock: true,
   optionGroups: {
@@ -202,7 +246,11 @@ const menuDetailInclude = {
 
 type MenuWithDetail = Prisma.MenuGetPayload<{ include: typeof menuDetailInclude }>;
 
+// Merapikan satu menu lengkap (beserta varian, paket, dan pilihannya) jadi
+// bentuk siap-pakai untuk layar.
 function toMenuDetail(menu: MenuWithDetail, includeCost = false): MenuDetail {
+  // Mengembalikan: menu rapi + modal (hanya kalau diminta owner) + daftar
+  // kelompok pilihan, varian, dan komponen paket yang sudah dirapikan.
   return {
     ...toMenuView(menu),
     cost: includeCost && menu.cost ? menu.cost.toNumber() : null,
@@ -246,17 +294,22 @@ function toMenuDetail(menu: MenuWithDetail, includeCost = false): MenuDetail {
   };
 }
 
+// Mengambil rincian lengkap satu menu (varian, paket, pilihan, kartu stok).
 export async function getMenuDetail(id: number, includeCost = false): Promise<MenuDetail> {
   const menu = await prisma.menu.findUnique({
     where: { id },
     include: menuDetailInclude,
   });
+  // Tidak ketemu -> hentikan dengan pesan "Menu tidak ditemukan".
   if (!menu) throw new AppError('Menu tidak ditemukan', 404);
+  // Mengembalikan: satu menu lengkap yang sudah rapi.
   return toMenuDetail(menu, includeCost);
 }
 
 // ============================================================
-// REV 2.11 - Riwayat perubahan modal (MenuCostMovement)
+// BAGIAN 4 — Riwayat perubahan harga modal
+// Tiap kali pemilik mengubah harga modal sebuah menu, perubahannya dicatat.
+// Bagian ini mengambil catatan itu untuk ditampilkan sebagai riwayat.
 // ============================================================
 
 export interface MenuCostMovementView {
@@ -270,12 +323,15 @@ export interface MenuCostMovementView {
   createdAt: string;
 }
 
+// Mengambil riwayat perubahan harga modal sebuah menu, terbaru di atas.
 export async function getCostHistory(menuId: number): Promise<MenuCostMovementView[]> {
   const rows = await prisma.menuCostMovement.findMany({
     where: { menuId },
     orderBy: { createdAt: 'desc' },
     include: { user: { select: { name: true } } },
   });
+  // Mengembalikan: daftar catatan perubahan modal (modal lama, modal baru,
+  // alasannya, dan siapa yang mengubah), sudah dirapikan untuk layar.
   return rows.map((m) => ({
     id: m.id,
     costBefore: m.costBefore ? m.costBefore.toNumber() : null,
@@ -289,14 +345,20 @@ export async function getCostHistory(menuId: number): Promise<MenuCostMovementVi
 }
 
 // ============================================================
-// REV 2.10 - Upsert builder (create + update, replace-children strategy)
+// BAGIAN 5 — Simpan menu lengkap (buat / ubah) + varian + paket
+// Ini bagian terbesar. Satu pintu untuk membuat menu baru maupun mengubah
+// menu yang sudah ada, sekaligus mengurus varian, paket, dan pilihannya.
+// Semua dikerjakan dalam satu transaksi: kalau ada satu langkah gagal,
+// SEMUA dibatalkan supaya data tidak setengah jadi.
 // ============================================================
 
+// Penerjemah pilihan jenis stok dari teks (yang dikirim layar) ke kode database.
 const STOCK_TYPE_MAP: Record<MenuUpsertInput['stockType'], StockType> = {
   portion: StockType.portion,
   linked: StockType.linked,
   nonStock: StockType.nonStock,
 };
+// Penerjemah jenis menu dari teks (yang dikirim layar) ke kode database.
 const MENU_KIND_MAP: Record<MenuUpsertInput['kind'], MenuKind> = {
   simple: MenuKind.simple,
   variant: MenuKind.variant,
@@ -304,10 +366,12 @@ const MENU_KIND_MAP: Record<MenuUpsertInput['kind'], MenuKind> = {
 };
 
 /**
- * REV 2.10: create (id=null) atau update menu lengkap dengan catalog layer.
- * Strategi replace-children: pada UPDATE, hapus dulu optionGroups (cascade →
- * options + variant-options), variants, paketComponents (cascade → choiceOptions)
- * milik menu ini, lalu recreate dari input. Paling sederhana yang benar.
+ * Menyimpan satu menu lengkap. Kalau id kosong (null) berarti membuat menu baru;
+ * kalau id ada berarti mengubah menu yang sudah ada.
+ *
+ * Cara mengubah: untuk kelompok pilihan dan paket, yang lama dihapus dulu lalu
+ * dibuat ulang dari isian baru (cara paling sederhana yang tetap benar). Varian
+ * diperlakukan khusus — lihat penjelasannya di langkah 4 di bawah.
  */
 export async function upsertMenu(
   id: number | null,
@@ -318,14 +382,16 @@ export async function upsertMenu(
   const kind = MENU_KIND_MAP[input.kind];
 
   const menuId = await prisma.$transaction(async (tx) => {
-    // Validasi referensi stock target (varian) + paket target DI DALAM transaksi
-    // supaya garansi AppError(400) atomic (tidak ada race antara validate & write).
+    // Pastikan dulu semua menu/varian yang ditunjuk (target stok & isi paket) memang
+    // ada. Pengecekan ditaruh di dalam transaksi supaya kalau ada yang salah, semua
+    // langkah dibatalkan bersama dan tidak ada perubahan setengah jadi.
     await validateMenuReferences(tx, input);
 
-    // 1. Base menu (create atau update)
+    // 1. Menu utamanya dulu (buat baru atau ubah yang lama).
     let baseId: number;
-    // Kunci optionLabels varian lama (untuk reconcile in-place pada UPDATE). Kosong
-    // pada CREATE → reconcile jadi "create semua".
+    // Catatan varian lama (dipakai saat MENGUBAH, untuk mencocokkan varian lama
+    // dengan varian baru). Saat MEMBUAT menu baru daftar ini kosong, jadi semua
+    // varian dianggap baru.
     let existingVariants: { id: number; key: string }[] = [];
     if (id === null) {
       const created = await tx.menu.create({
@@ -342,7 +408,7 @@ export async function upsertMenu(
         },
       });
       baseId = created.id;
-      // REV 2.11: log initialSet kalau menu dibuat dengan modal awal.
+      // Kalau menu baru ini langsung diisi harga modal, catat sebagai modal awal.
       if (input.cost != null) {
         await tx.menuCostMovement.create({
           data: {
@@ -356,6 +422,7 @@ export async function upsertMenu(
       }
     } else {
       const existing = await tx.menu.findUnique({ where: { id }, include: { portionStock: true } });
+      // Menu yang mau diubah tidak ada -> hentikan dengan pesan jelas.
       if (!existing) throw new AppError('Menu tidak ditemukan', 404);
       await tx.menu.update({
         where: { id },
@@ -372,9 +439,10 @@ export async function upsertMenu(
         },
       });
       baseId = id;
-      // REV 2.11: log perubahan modal (Decimal-safe + null-safe). initialSet saat
-      // transisi dari null → nilai pertama (kasus utama: owner isi modal pertama kali
-      // di menu yang sudah ada), manualEdit saat ubah nilai yang sudah terisi.
+      // Catat kalau harga modal berubah. Kalau menu ini tadinya belum punya modal
+      // lalu sekarang diisi, dicatat sebagai "modal awal" (umumnya: pemilik baru
+      // pertama kali mengisi modal). Kalau modalnya sudah ada lalu diganti angkanya,
+      // dicatat sebagai "ubah manual". Kalau tidak berubah, tidak dicatat apa-apa.
       const newCost = input.cost == null ? null : new Prisma.Decimal(input.cost);
       const changed =
         (existing.cost == null) !== (newCost == null) ||
@@ -390,19 +458,20 @@ export async function upsertMenu(
           },
         });
       }
-      // VARIAN di-reconcile in-place (BUKAN delete-recreate) supaya ID varian stabil:
-      // paket boleh mereferensikan variant via targetVariantId (onDelete: Restrict),
-      // dan delete-recreate akan (a) ditolak FK, (b) meng-orphan link paket. Tangkap
-      // dulu kunci optionLabels varian lama SEBELUM hapus option groups (hapus group
-      // → cascade hapus menu_variant_options sehingga link tidak bisa direkonstruksi).
+      // Varian TIDAK dihapus-lalu-dibuat-ulang, melainkan dicocokkan satu per satu
+      // supaya nomor (ID) tiap varian tetap. Alasannya: sebuah paket bisa menunjuk
+      // ke varian tertentu; kalau varian dihapus, tautan paket itu ikut rusak. Maka
+      // catat dulu varian-varian lama di sini SEBELUM kelompok pilihan dihapus.
       existingVariants = await captureExistingVariants(tx, baseId);
-      // Replace-children untuk option groups + paket components (tidak direferensi
-      // lintas-menu, aman di-recreate). Varian ditangani di step 4 (reconcile).
+      // Kelompok pilihan dan komponen paket boleh dihapus-lalu-dibuat-ulang karena
+      // tidak ditunjuk dari menu lain. Varian diurus tersendiri di langkah 4.
       await tx.menuOptionGroup.deleteMany({ where: { menuId: baseId } });
       await tx.paketComponent.deleteMany({ where: { paketMenuId: baseId } });
     }
 
-    // 2. Sync PortionStock (sejajar dengan createMenu/updateMenu legacy).
+    // 2. Siapkan "kartu stok" kalau menu ini pakai stok porsi. Kalau kartunya sudah
+    //    ada, cukup perbarui batas stok minimumnya; kalau belum, buatkan kartu baru
+    //    dengan isi 0.
     if (stockType === StockType.portion) {
       const ps = await tx.portionStock.findUnique({ where: { menuId: baseId } });
       const nextMin = input.minStock ?? 0;
@@ -413,8 +482,10 @@ export async function upsertMenu(
       }
     }
 
-    // 3. Option groups + options. Bangun lookup affectsVariant groups:
-    //    groupName -> { groupOrder, labelToOptionId: Map<label, optionId> }
+    // 3. Buat kelompok pilihan beserta pilihan-pilihannya. Sambil membuat, simpan
+    //    catatan kecil untuk tiap kelompok yang ikut membentuk varian: dari nama
+    //    pilihan -> nomor pilihannya. Catatan ini dipakai lagi di langkah 4 untuk
+    //    menyambungkan varian ke pilihan yang benar.
     const variantGroupLookup = new Map<
       string,
       { groupOrder: number; labelToOptionId: Map<string, number> }
@@ -439,7 +510,8 @@ export async function upsertMenu(
         });
         labelToOptionId.set(opt.label, createdOpt.id);
       }
-      // Hanya grup affectsVariant=true yang membentuk varian.
+      // Hanya kelompok yang ikut membentuk varian yang dicatat di sini.
+      // (Kelompok seperti "tingkat kepedasan" cuma jadi catatan, bukan varian.)
       if (group.affectsVariant) {
         variantGroupLookup.set(group.name, {
           groupOrder: group.displayOrder,
@@ -448,8 +520,9 @@ export async function upsertMenu(
       }
     }
 
-    // 4. Variants — reconcile in-place by kunci optionLabels (preserve ID varian).
-    //    Matched (kunci sama) → UPDATE (ID & link paket tetap); baru → CREATE.
+    // 4. Cocokkan varian baru dengan varian lama berdasarkan kombinasi pilihannya
+    //    (mis. "Dada + Bakar"). Yang cocok DIPERBARUI (nomornya tetap, jadi tautan
+    //    paket aman); yang belum ada DIBUAT baru.
     const existingByKey = new Map(existingVariants.map((v) => [v.key, v.id]));
     const matchedExistingIds = new Set<number>();
     for (const variant of input.variants) {
@@ -472,11 +545,13 @@ export async function upsertMenu(
         const created = await tx.menuVariant.create({ data: { menuId: baseId, ...data } });
         variantId = created.id;
       }
-      // Link ke option grup affectsVariant. Link lama varian matched sudah ter-cascade
-      // saat hapus option groups; selalu buat ulang dari option ID baru.
+      // Sambungkan varian ini ke pilihan-pilihan yang menyusunnya. Tautan lama
+      // sudah ikut terhapus saat kelompok pilihan tadi dihapus, jadi di sini selalu
+      // disambungkan ulang memakai nomor pilihan yang baru.
       for (const [groupName, optionLabel] of Object.entries(variant.optionLabels)) {
         const groupEntry = variantGroupLookup.get(groupName);
-        // optionLabels yang merujuk grup non-affectsVariant (atau tidak ada) → error referensi.
+        // Kalau varian menunjuk ke pilihan yang tidak ada (atau ke kelompok yang
+        // bukan pembentuk varian) -> tolak dengan pesan yang jelas.
         if (!groupEntry) {
           throw new AppError(
             `Varian "${variant.label}" mereferensikan opsi yang tidak ada`,
@@ -496,8 +571,9 @@ export async function upsertMenu(
       }
     }
 
-    // 4b. Varian lama yang tidak lagi ada di payload → hapus, KECUALI masih dipakai
-    //     paket (targetVariantId, onDelete: Restrict) → AppError 400 ramah (bukan 500 FK).
+    // 4b. Varian lama yang sudah tidak ada lagi di isian baru -> dihapus. KECUALI
+    //     kalau varian itu masih dipakai sebuah paket: dalam hal itu hapus ditolak
+    //     dengan pesan ramah (bukan error teknis yang membingungkan).
     const removedVariantIds = existingVariants
       .map((v) => v.id)
       .filter((vid) => !matchedExistingIds.has(vid));
@@ -506,7 +582,8 @@ export async function upsertMenu(
       await tx.menuVariant.deleteMany({ where: { id: { in: removedVariantIds } } });
     }
 
-    // 5. Paket components + choice options.
+    // 5. Buat komponen paket beserta pilihan-pilihannya (mis. slot "Pilih Ayam"
+    //    dengan opsi Dada/Paha, masing-masing bisa punya tambahan harga).
     for (const comp of input.paketComponents) {
       const createdComp = await tx.paketComponent.create({
         data: {
@@ -532,28 +609,37 @@ export async function upsertMenu(
       }
     }
 
+    // Selesai semua langkah; serahkan nomor menunya keluar dari transaksi.
     return baseId;
   });
 
+  // Mengembalikan: rincian lengkap menu yang baru saja disimpan (dengan modal,
+  // karena yang menyimpan pasti pemilik) supaya layar langsung menampilkan hasilnya.
   return getMenuDetail(menuId, true);
 }
 
 /**
- * Kunci identitas stabil sebuah varian = kombinasi optionLabels (grup affectsVariant).
- * Dipakai untuk mencocokkan varian incoming ↔ existing saat reconcile in-place.
- * Canonical: entries di-sort by group name lalu JSON, sehingga urutan tidak berpengaruh.
- * Fallback ke label kalau optionLabels kosong (varian tanpa axis — kasus tepi).
- * Catatan: rename grup/opsi affectsVariant mengubah kunci → varian terhitung "baru"
- * (ID berganti); itu konsekuensi yang diterima karena tidak ada ID stabil dari klien.
+ * Membuat "kunci pengenal" untuk satu varian dari kombinasi pilihannya
+ * (mis. Dada + Bakar). Kunci ini dipakai untuk mencocokkan varian baru dengan
+ * varian lama saat menyimpan. Urutan pilihan tidak berpengaruh karena selalu
+ * diurutkan dulu. Kalau varian tidak punya pilihan apa pun (kasus jarang),
+ * pakai namanya sebagai kunci.
+ *
+ * Catatan: kalau nama kelompok/pilihan diubah, kuncinya ikut berubah sehingga
+ * varian dianggap "baru" (nomornya berganti). Ini diterima, karena layar tidak
+ * mengirim nomor varian yang tetap.
  */
 function canonicalVariantKey(optionLabels: Record<string, string>, fallbackLabel: string): string {
   const entries = Object.entries(optionLabels);
+  // Tidak punya pilihan apa pun -> pakai nama varian sebagai kunci.
   if (entries.length === 0) return `__label__:${fallbackLabel}`;
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  // Mengembalikan: kunci pengenal varian dalam bentuk teks.
   return JSON.stringify(entries);
 }
 
-/** Ambil varian existing + rekonstruksi kunci optionLabels-nya dari link option→group. */
+// Mengambil varian-varian lama sebuah menu, lalu membentuk "kunci pengenal" tiap
+// varian dari pilihan-pilihannya. Dipakai untuk mencocokkan saat menyimpan.
 async function captureExistingVariants(
   tx: Prisma.TransactionClient,
   menuId: number,
@@ -562,6 +648,7 @@ async function captureExistingVariants(
     where: { menuId },
     include: { options: { include: { option: { include: { group: true } } } } },
   });
+  // Mengembalikan: daftar { nomor varian, kunci pengenalnya }.
   return rows.map((v) => {
     const labels: Record<string, string> = {};
     for (const link of v.options) labels[link.option.group.name] = link.option.label;
@@ -570,16 +657,16 @@ async function captureExistingVariants(
 }
 
 /**
- * Tolak penghapusan varian yang masih direferensikan paket (komponen fixed atau
- * choice option) via targetVariantId. Lempar AppError 400 dengan nama paket-nya,
- * menggantikan 500 FK constraint yang membingungkan owner.
+ * Memeriksa apakah varian-varian yang mau dihapus masih dipakai oleh sebuah paket.
+ * Kalau masih dipakai, hapus dibatalkan dan pemilik diberi pesan jelas berisi nama
+ * paketnya, supaya tidak muncul error teknis yang membingungkan.
  */
 async function assertVariantsNotReferencedByPaket(
   tx: Prisma.TransactionClient,
   variantIds: number[],
 ): Promise<void> {
-  // Sequential (bukan Promise.all): interactive transaction tidak menjamin query
-  // konkuren pada client tx yang sama.
+  // Dicek satu per satu (tidak bersamaan), karena di dalam satu transaksi pemeriksaan
+  // bersamaan tidak dijamin aman.
   const comps = await tx.paketComponent.findMany({
     where: { targetVariantId: { in: variantIds } },
     include: { paket: { select: { name: true } } },
@@ -601,9 +688,10 @@ async function assertVariantsNotReferencedByPaket(
 }
 
 /**
- * Validasi keberadaan semua referensi target (menu + variant) sebelum write.
- * Throw AppError 400 dengan pesan jelas kalau ada yang tidak ditemukan.
- * Dipanggil DI DALAM transaksi (pakai tx client) supaya garansi 400 atomic.
+ * Memastikan semua menu/varian yang ditunjuk (target stok varian, isi paket, dsb.)
+ * memang ada SEBELUM data disimpan. Kalau ada yang tidak ketemu, proses dihentikan
+ * dengan pesan jelas. Dijalankan di dalam transaksi supaya kalau gagal, tidak ada
+ * perubahan yang tersimpan setengah jadi.
  */
 async function validateMenuReferences(
   tx: Prisma.TransactionClient,
@@ -612,8 +700,8 @@ async function validateMenuReferences(
   const menuIds = new Set<number>();
   const variantIds = new Set<number>();
 
-  // Loose != null: caller objek non-Zod (script backfill/smoke) bisa kirim
-  // undefined (bukan null); undefined TIDAK boleh masuk ke { in: [...] } Prisma.
+  // Pakai "tidak kosong" (bukan sekadar "bukan null") karena pemanggil tertentu
+  // (mis. skrip bantu) bisa mengirim nilai kosong yang tidak boleh ikut dicek.
   for (const v of input.variants) {
     if (v.stockTargetMenuId != null) menuIds.add(v.stockTargetMenuId);
     if (v.costSourceMenuId != null) menuIds.add(v.costSourceMenuId);
@@ -652,6 +740,14 @@ async function validateMenuReferences(
   }
 }
 
+// ============================================================
+// BAGIAN 6 — Cara lama menyimpan menu sederhana
+// Dua fungsi di bawah (createMenu & updateMenu) adalah cara lama menyimpan menu
+// sebelum ada varian/paket. SAAT INI TIDAK DIPAKAI di mana pun — penyimpanan
+// menu sudah lewat upsertMenu (BAGIAN 5). Dibiarkan dulu sebagai cadangan.
+// ============================================================
+
+// Cara lama: membuat menu sederhana (tanpa varian/paket). Tidak dipakai lagi.
 export async function createMenu(input: CreateMenuInput): Promise<MenuView> {
   const created = await prisma.$transaction(async (tx) => {
     const menu = await tx.menu.create({
@@ -677,9 +773,11 @@ export async function createMenu(input: CreateMenuInput): Promise<MenuView> {
     }
     return menu.id;
   });
+  // Mengembalikan: menu yang baru dibuat (bentuk ringkas).
   return getMenuById(created);
 }
 
+// Cara lama: mengubah menu sederhana. Tidak dipakai lagi (lihat catatan BAGIAN 6).
 export async function updateMenu(id: number, input: UpdateMenuInput): Promise<MenuView> {
   const existing = await prisma.menu.findUnique({
     where: { id },
@@ -706,7 +804,7 @@ export async function updateMenu(id: number, input: UpdateMenuInput): Promise<Me
 
     await tx.menu.update({ where: { id }, data });
 
-    // Sync PortionStock kalau stockType=portion (atau baru beralih jadi portion)
+    // Samakan "kartu stok" kalau menu ini pakai stok porsi (atau baru beralih jadi porsi).
     if (nextStockType === StockType.portion) {
       if (existing.portionStock) {
         await tx.portionStock.update({
@@ -723,28 +821,42 @@ export async function updateMenu(id: number, input: UpdateMenuInput): Promise<Me
         });
       }
     }
-    // Bila beralih dari portion -> non-portion: TIDAK menghapus PortionStock
-    // (data historis tetap diakses untuk laporan). Stok tidak akan ter-decrement
-    // lagi karena flow order akan skip menu non-portion.
+    // Kalau menu beralih dari porsi jadi bukan-porsi, kartu stoknya TIDAK dihapus
+    // supaya riwayat lama tetap bisa dibaca untuk laporan. Stoknya juga tidak akan
+    // berkurang lagi karena menu bukan-porsi memang dilewati saat pesanan dibuat.
   });
 
+  // Mengembalikan: menu yang sudah diubah (bentuk ringkas).
   return getMenuById(id);
 }
 
+// ============================================================
+// BAGIAN 7 — Nonaktifkan & aktifkan kembali menu
+// "Nonaktif" hanya menyembunyikan menu dari kasir; datanya tidak dihapus, jadi
+// bisa diaktifkan lagi kapan saja tanpa kehilangan riwayat.
+// ============================================================
+
+// Menyembunyikan menu dari kasir (tidak menghapus datanya).
 export async function deactivateMenu(id: number): Promise<MenuView> {
   const existing = await prisma.menu.findUnique({ where: { id } });
+  // Menu tidak ada -> hentikan dengan pesan "Menu tidak ditemukan".
   if (!existing) throw notFound('Menu');
   await prisma.menu.update({ where: { id }, data: { isActive: false } });
+  // Mengembalikan: menu yang sudah dinonaktifkan (bentuk ringkas).
   return getMenuById(id);
 }
 
-// Reactivate disediakan terpisah untuk membedakan dengan update field lain
+// Menampilkan kembali menu yang tadinya disembunyikan. Dibuat fungsi tersendiri
+// supaya jelas bedanya dengan mengubah isi menu yang lain.
 export async function reactivateMenu(id: number): Promise<MenuView> {
   const existing = await prisma.menu.findUnique({ where: { id } });
+  // Menu tidak ada -> hentikan dengan pesan "Menu tidak ditemukan".
   if (!existing) throw notFound('Menu');
+  // Sudah aktif -> tidak perlu apa-apa, beri tahu lewat pesan.
   if (existing.isActive) {
     throw new AppError('Menu sudah aktif', 400);
   }
   await prisma.menu.update({ where: { id }, data: { isActive: true } });
+  // Mengembalikan: menu yang sudah diaktifkan kembali (bentuk ringkas).
   return getMenuById(id);
 }

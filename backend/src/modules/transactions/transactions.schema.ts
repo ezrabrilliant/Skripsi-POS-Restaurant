@@ -99,7 +99,8 @@ export const changeItemVariantSchema = z.object({
 /// Validasi format saja di sini:
 ///   - method: string non-empty (lowercase, max 20) - lookup di payment_methods table di service.
 ///   - bank: string opsional/nullable (max 50) - validasi requiresBank + junction membership di service.
-///   - amount: positive number.
+///   - amount: nonnegative number. 0 HANYA boleh untuk tagihan gratis (total = 0,
+///     mis. diskon penuh) - dicek di service. Selain itu service tetap wajibkan > 0.
 /// discountAmount opsional - hanya valid saat first slice (validasi di service).
 export const addPaymentSchema = z.object({
   method: z
@@ -109,7 +110,10 @@ export const addPaymentSchema = z.object({
     .min(1, 'Method wajib diisi')
     .max(20, 'Method maksimal 20 karakter'),
   bank: z.string().trim().max(50).nullable().optional(),
-  amount: z.number().positive('Nominal harus > 0'),
+  amount: z.number().nonnegative('Nominal tidak boleh negatif'),
+  /// REV: uang tunai diterima dari pelanggan untuk slice ini (hanya relevan saat tunai).
+  /// Disimpan supaya nota bisa tampilkan kembalian per pembayaran. Opsional - non-tunai null.
+  cashReceived: z.number().nonnegative().optional(),
   discountAmount: z.number().nonnegative().optional(),
   /// REV 2.12: id transaksi intra-meja yang digabung ke parent ini SAAT bayar (atomik).
   /// Hanya valid di pembayaran pertama. Merge dilakukan di dalam $transaction addPayment

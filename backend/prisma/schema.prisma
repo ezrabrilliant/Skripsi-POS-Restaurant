@@ -143,6 +143,8 @@ model User {
   recordedPayments    TransactionPayment[]
   /// REV 2.6: app settings (mis. PB1 toggle) yang user ini ubah terakhir.
   appSettingsUpdated  AppSetting[]
+  /// Entri daftar tunggu yang user ini catat (akuntabilitas staf).
+  waitingEntriesCreated WaitingEntry[]
 
   @@map("users")
 }
@@ -416,6 +418,11 @@ model TransactionPayment {
   method        String   @db.VarChar(20)
   bank          String?  @db.VarChar(50)
   amount        Decimal  @db.Decimal(12, 2)
+  /// REV: uang tunai yang DITERIMA dari pelanggan untuk slice ini. Dulu ephemeral
+  /// (frontend-only) -> kembalian pembayaran lama hilang. Kini disimpan supaya nota bisa
+  /// tampilkan "diterima X, kembali Y" per pembayaran. null = non-tunai / data lama.
+  /// Kembalian slice = cashReceived - amount.
+  cashReceived  Decimal? @db.Decimal(12, 2) @map("cash_received")
   recordedAt    DateTime @default(now()) @map("recorded_at")
   recordedById  Int      @map("recorded_by_id")
 
@@ -691,4 +698,30 @@ model TransactionItemSelection {
 
   @@index([transactionItemId])
   @@map("transaction_item_selections")
+}
+
+/// Status satu entri daftar tunggu.
+enum WaitingStatus {
+  waiting // sedang menunggu (tampil di layar)
+  seated // sudah dipanggil & didudukkan di meja
+  cancelled // dibatalkan / pelanggan pergi
+}
+
+/// 27. Daftar tunggu meja. Dipakai saat semua meja penuh: waiter mencatat pelanggan
+/// yang antre; begitu meja kosong, antrian terlama disarankan untuk meja itu.
+/// Fitur opsional — alur pemesanan normal tidak bergantung pada tabel ini.
+model WaitingEntry {
+  id                Int           @id @default(autoincrement())
+  name              String        @db.VarChar(100)
+  partySize         Int           @map("party_size") // jumlah orang
+  note              String?       @db.VarChar(255)
+  status            WaitingStatus @default(waiting)
+  createdAt         DateTime      @default(now()) @map("created_at") // dasar urutan FIFO
+  seatedAt          DateTime?     @map("seated_at") // terisi saat dipanggil
+  seatedTableNumber Int?          @map("seated_table_number") // meja tempat didudukkan (riwayat)
+  createdById       Int           @map("created_by_id") // pencatat (akuntabilitas staf)
+  createdBy         User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@map("waiting_entries")
 }

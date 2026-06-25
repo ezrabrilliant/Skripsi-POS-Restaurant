@@ -39,7 +39,7 @@ import {
 } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
-import { AppError, notFound } from '../../utils/errors';
+import { AppError, notFound, forbidden } from '../../utils/errors';
 import { computePb1 } from './pb1';
 import { getShiftWindow } from '../settings/settings.service';
 import { isShiftStale } from '../shifts/shift-time';
@@ -105,6 +105,8 @@ export interface TransactionPaymentView {
   method: string;
   bank: string | null;
   amount: number;
+  /// REV: uang tunai diterima dari pelanggan untuk slice ini (tunai). null = non-tunai / data lama.
+  cashReceived: number | null;
   recordedAt: string;
   recordedById: number;
   recordedByName: string;
@@ -213,6 +215,7 @@ function toTransactionView(t: TransactionWithRelations): TransactionView {
       method: p.method,
       bank: p.bank,
       amount: p.amount.toNumber(),
+      cashReceived: p.cashReceived?.toNumber() ?? null,
       recordedAt: p.recordedAt.toISOString(),
       recordedById: p.recordedById,
       recordedByName: p.recordedBy.name,
@@ -555,6 +558,20 @@ async function assertStockNotNegative(
   );
 }
 
+/// Pesanan yang sudah punya >=1 pembayaran (split berjalan) TERKUNCI: tidak boleh
+/// ditambah/edit/hapus item atau digabung. Satu-satunya jalan mengubah: hapus
+/// pembayarannya dulu (removePayment) atau lunasi. Mencegah isi/total tagihan berubah
+/// setelah ada uang masuk - sumber bug "bocor" (edit setelah bayar sebagian).
+async function assertNotPartiallyPaid(transactionId: number, action: string): Promise<void> {
+  const paymentCount = await prisma.transactionPayment.count({ where: { transactionId } });
+  if (paymentCount > 0) {
+    throw new AppError(
+      `Pesanan #${transactionId} sudah ada pembayaran - tidak bisa ${action}. Hapus pembayarannya dulu atau lunasi.`,
+      409,
+    );
+  }
+}
+
 /// Dijalankan di dalam $transaction. Buat TransactionItem, decrement PortionStock,
 /// insert PortionMovement audit, + persist TransactionItemSelection untuk setiap item.
 async function persistItemsAndDecrement(
@@ -716,6 +733,25 @@ export async function createTransaction(
     }
   }
 
+  // Meja yang sedang dibayar sebagian DIKUNCI: tidak boleh ditambah pesanan baru sampai
+  // tagihannya lunas. Cek ada-tidaknya order open di meja itu yang sudah punya pembayaran.
+  if (input.orderType === OrderType.dineIn && input.tableNumber !== undefined) {
+    const partlyPaidAtTable = await prisma.transaction.findFirst({
+      where: {
+        tableNumber: input.tableNumber,
+        orderType: OrderType.dineIn,
+        status: TransactionStatus.open,
+        payments: { some: {} },
+      },
+    });
+    if (partlyPaidAtTable) {
+      throw new AppError(
+        `Meja ${input.tableNumber} sedang dibayar sebagian (Pesanan #${partlyPaidAtTable.id}). Selesaikan pembayarannya dulu sebelum menambah pesanan baru.`,
+        409,
+      );
+    }
+  }
+
   const transactionId = await prisma.$transaction(async (tx) => {
     // REV 2.10: bangun MenuNode graph sekali per request (di dalam tx), lalu resolve
     // stok per item via FK-based resolver.
@@ -753,6 +789,8 @@ export async function addItems(
   if (existing.status !== TransactionStatus.open) {
     throw new AppError(`Hanya transaksi status open yang bisa ditambah item (saat ini: ${existing.status})`, 400);
   }
+  // Terkunci kalau sudah ada pembayaran sebagian (isi tagihan tak boleh berubah).
+  await assertNotPartiallyPaid(transactionId, 'ditambah item');
 
   const shiftOfTx = await prisma.shift.findUnique({ where: { id: existing.shiftId } });
   // shiftId non-nullable di schema → shift hilang = anomali integritas, jangan bypass diam-diam.
@@ -901,7 +939,10 @@ export async function addPayment(
     // (Fix A) Merge candidate sources ke parent ini, atomik dengan payment.
     // Gagal di langkah mana pun setelah ini → seluruh merge ikut rollback.
     if (mergeSourceIds.length > 0) {
-      const sources = await tx.transaction.findMany({ where: { id: { in: mergeSourceIds } } });
+      const sources = await tx.transaction.findMany({
+        where: { id: { in: mergeSourceIds } },
+        include: { payments: { select: { id: true } } },
+      });
       if (sources.length !== mergeSourceIds.length) {
         throw new AppError('Sebagian pesanan yang digabung tidak ditemukan', 400);
       }
@@ -909,6 +950,11 @@ export async function addPayment(
         if (s.id === transactionId) throw new AppError('Tidak bisa menggabung transaksi ke dirinya sendiri', 400);
         if (s.status !== TransactionStatus.open) throw new AppError(`Pesanan #${s.id} tidak open, tidak bisa digabung`, 400);
         if (s.mergedIntoId !== null) throw new AppError(`Pesanan #${s.id} sudah digabung ke #${s.mergedIntoId}`, 400);
+        // Source dengan pembayaran sebagian dilarang digabung - pembayaran anak tidak
+        // ikut terhitung di tagihan parent (uangnya raib). Lunasi/hapus dulu.
+        if (s.payments.length > 0) {
+          throw new AppError(`Pesanan #${s.id} sudah ada pembayaran sebagian, lunasi atau hapus pembayarannya dulu sebelum digabung.`, 400);
+        }
       }
       await tx.transaction.updateMany({ where: { id: { in: mergeSourceIds } }, data: { mergedIntoId: transactionId } });
     }
@@ -957,7 +1003,13 @@ export async function addPayment(
 
     const remaining = effectiveTotal.sub(sumExisting);
     const amt = new Prisma.Decimal(input.amount);
-    if (amt.lessThanOrEqualTo(0)) throw new AppError('Nominal pembayaran harus lebih dari 0', 400);
+    // Gratis: amount 0 HANYA boleh kalau total tagihan = 0 (mis. diskon penuh). Tagihan
+    // gratis ditutup TANPA membuat baris pembayaran (lihat di bawah) - bukan "Tunai 0".
+    const isFreeSettlement = amt.isZero() && effectiveTotal.isZero();
+    if (amt.lessThan(0)) throw new AppError('Nominal pembayaran tidak boleh negatif', 400);
+    if (amt.isZero() && !effectiveTotal.isZero()) {
+      throw new AppError('Nominal pembayaran harus lebih dari 0', 400);
+    }
     if (amt.greaterThan(remaining)) {
       throw new AppError(`Nominal melebihi sisa tagihan. Sisa: Rp ${remaining.toFixed(0)}, dimasukkan: Rp ${amt.toFixed(0)}`, 400);
     }
@@ -968,9 +1020,17 @@ export async function addPayment(
     // mengecek staleness → order sisa kemarin tetap bisa dilunasi & atribusi ke shift kemarin.
     const finalizeShift = willFinalize ? await resolveActiveShift('pembayaran') : null;
 
-    await tx.transactionPayment.create({
-      data: { transactionId, method: input.method, bank: input.bank ?? null, amount: amt, recordedById: userId },
-    });
+    // Tagihan gratis (total 0) ditutup tanpa baris pembayaran - tak ada uang masuk.
+    if (!isFreeSettlement) {
+      // cashReceived hanya untuk tunai (buat hitung kembalian per pembayaran di nota).
+      const cashReceived =
+        input.method === 'cash' && input.cashReceived != null
+          ? new Prisma.Decimal(input.cashReceived)
+          : null;
+      await tx.transactionPayment.create({
+        data: { transactionId, method: input.method, bank: input.bank ?? null, amount: amt, cashReceived, recordedById: userId },
+      });
+    }
 
     if (finalizeShift) {
       const paidAt = new Date();
@@ -990,8 +1050,10 @@ export async function addPayment(
   return getTransactionById(transactionId);
 }
 
-/// REV 2.5: removePayment - hapus 1 payment slice. Hanya kalau Tx belum paid.
-/// Tidak ada cascade impact (slice belum mempengaruhi mergedFrom).
+/// removePayment - hapus 1 payment slice. Hanya kalau Tx belum paid.
+/// Kalau slice terakhir dihapus (pembayaran jadi kosong), gabungan SE-meja yang dibuat
+/// otomatis saat "Bayar Semua sebagian" ikut dilepas supaya meja kembali ke keadaan semula.
+/// Gabungan ANTAR-meja (Gabung Meja) tidak ikut dilepas.
 export async function removePayment(
   transactionId: number,
   paymentId: number,
@@ -1024,7 +1086,26 @@ export async function removePayment(
     );
   }
 
-  await prisma.transactionPayment.delete({ where: { id: paymentId } });
+  await prisma.$transaction(async (tx) => {
+    await tx.transactionPayment.delete({ where: { id: paymentId } });
+
+    // Kalau pembayaran TERAKHIR dihapus (tidak ada pembayaran tersisa), lepas gabungan
+    // SE-meja yang tadi dibuat otomatis oleh "Bayar Semua sebagian" -> meja kembali ke
+    // keadaan semula (tiap pesanan berdiri sendiri lagi, tombol bayar-per-pesanan muncul).
+    // Gabungan ANTAR-meja (dari fitur "Gabung Meja", nomor meja anak BEDA dari induk)
+    // TIDAK dilepas: itu keputusan terpisah dengan tombol lepasnya sendiri.
+    const remainingPayments = await tx.transactionPayment.count({ where: { transactionId } });
+    if (remainingPayments === 0 && existing.tableNumber !== null) {
+      await tx.transaction.updateMany({
+        where: {
+          mergedIntoId: transactionId,
+          status: TransactionStatus.open,
+          tableNumber: existing.tableNumber,
+        },
+        data: { mergedIntoId: null },
+      });
+    }
+  });
 
   return getTransactionById(transactionId);
 }
@@ -1032,6 +1113,7 @@ export async function removePayment(
 export async function voidTransaction(
   transactionId: number,
   userId: number,
+  userRole: UserRole,
 ): Promise<TransactionView> {
   const existing = await prisma.transaction.findUnique({
     where: { id: transactionId },
@@ -1044,6 +1126,17 @@ export async function voidTransaction(
   if (!existing) throw notFound('Transaction');
   if (existing.status === TransactionStatus.void) {
     throw new AppError('Transaksi sudah void sebelumnya', 400);
+  }
+
+  // Izin batal tergantung status pesanan:
+  //  - Sudah dibayar (paid) -> hanya owner.
+  //  - Belum dibayar (open) -> waiter atau owner (kasir tidak boleh).
+  if (existing.status === TransactionStatus.paid) {
+    if (userRole !== UserRole.owner) {
+      throw forbidden('Hanya owner yang bisa membatalkan transaksi yang sudah dibayar');
+    }
+  } else if (userRole !== UserRole.waiter && userRole !== UserRole.owner) {
+    throw forbidden('Hanya waiter atau owner yang bisa membatalkan order yang belum dibayar');
   }
   const settled = await prisma.settlement.findFirst({ where: { date: existing.shift.date } });
   if (settled) {
@@ -1149,6 +1242,8 @@ export async function updateTransactionItem(
   if (!item) {
     throw new AppError(`Item id=${itemId} tidak ditemukan di transaksi ${transactionId}`, 404);
   }
+  // Terkunci kalau sudah ada pembayaran sebagian.
+  await assertNotPartiallyPaid(transactionId, 'diedit');
 
   const newQty = input.qty ?? item.qty;
   const qtyDelta = newQty - item.qty;
@@ -1245,6 +1340,8 @@ export async function changeTransactionItemVariant(
   if (!item) {
     throw new AppError(`Item id=${itemId} tidak ditemukan di transaksi ${transactionId}`, 404);
   }
+  // Terkunci kalau sudah ada pembayaran sebagian.
+  await assertNotPartiallyPaid(transactionId, 'diubah variannya');
 
   // Signature selections untuk guard no-op (urutan-independen).
   const sigOf = (
@@ -1356,6 +1453,8 @@ export async function deleteTransactionItem(
   if (!item) {
     throw new AppError(`Item id=${itemId} tidak ditemukan di transaksi ${transactionId}`, 404);
   }
+  // Terkunci kalau sudah ada pembayaran sebagian.
+  await assertNotPartiallyPaid(transactionId, 'dihapus itemnya');
 
   await prisma.$transaction(async (tx) => {
     // REV 2.10: resolve reverse deductions SEBELUM delete (selections cascade-deleted
@@ -1470,7 +1569,7 @@ export async function listTransactionsByTable(
   return ts.map(toTransactionView);
 }
 
-// Helper untuk smoke-test atau debugging: hapus warning unused-var UserRole.
+// Helper untuk debugging: hapus warning unused-var UserRole.
 // (UserRole dipakai di authorize layer; export ulang untuk konsistensi modul.)
 export { UserRole };
 
@@ -1498,9 +1597,15 @@ export async function mergeBills(input: MergeInput): Promise<TransactionView> {
   if (target.mergedIntoId !== null) {
     throw new AppError('Target sudah merged ke transaksi lain - pilih parent saja', 400);
   }
+  // Target yang sudah ada pembayaran sebagian tidak boleh menerima gabungan (tagihan
+  // sudah "berjalan"). Lunasi / hapus pembayaran target dulu.
+  await assertNotPartiallyPaid(target.id, 'ditambahi gabungan');
 
   const sources = await prisma.transaction.findMany({
     where: { id: { in: input.sourceIds } },
+    // Bawa payments untuk guard: source yang sudah ada pembayaran sebagian tidak
+    // boleh digabung (uangnya akan hilang dari hitungan tagihan gabungan).
+    include: { payments: { select: { id: true } } },
   });
   if (sources.length !== input.sourceIds.length) {
     throw new AppError('Beberapa source transaction tidak ditemukan', 400);
@@ -1512,6 +1617,16 @@ export async function mergeBills(input: MergeInput): Promise<TransactionView> {
     }
     if (s.mergedIntoId !== null) {
       throw new AppError(`Source transaction ${s.id} sudah merged ke ${s.mergedIntoId}`, 400);
+    }
+    // Source dengan pembayaran sebagian dilarang digabung. Model merge memakai
+    // pointer (mergedIntoId) lalu menagih aggregate subtotal penuh di parent -
+    // pembayaran yang sudah tercatat di anak TIDAK ikut terhitung, jadi uangnya
+    // raib dari tagihan. Cegah di sini (kasir lunasi/hapus dulu pembayarannya).
+    if (s.payments.length > 0) {
+      throw new AppError(
+        `Pesanan #${s.id} sudah ada pembayaran sebagian, lunasi atau hapus pembayarannya dulu sebelum digabung.`,
+        400,
+      );
     }
   }
 
