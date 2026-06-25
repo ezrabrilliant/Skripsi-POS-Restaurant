@@ -1,26 +1,37 @@
-// Controller untuk fitur POS (pola "Controller" ala Laravel).
+// ============================================================
+// usePosData — "OTAK" halaman Kasir (POS)
+// ============================================================
 //
-// Semua pengambilan data (useQuery), aksi/mutasi (useMutation), state, perhitungan
-// turunan, dan invalidasi cache dikumpulkan DI SINI. PosPage (View) cukup memanggil
-// usePosData() lalu menampilkan hasilnya - View tidak query/mutate/atur-cache sendiri.
+// Anggap file ini seperti manajer di belakang layar halaman Kasir.
+// Tugasnya: mengambil data, menyimpan perubahan, dan menyiapkan semua
+// yang dibutuhkan tampilan. Halaman (PosPage) tinggal memakai hasilnya —
+// halaman tidak mengambil data atau menyimpan ke server sendiri.
 //
-// Mode UI (deduced dari cart state + active orders + inputMode):
-//   - viewMode: dineIn + meja dipilih + ada activeOrders + !inputMode
-//     -> CartPanel render ActiveOrdersView read-only + tombol Tambah Pesanan/Bayar.
-//   - addPesanan mode: viewMode false + ada activeOrders + dineIn
-//     -> CartPanel render cart input + tombol Batal/Submit Pesanan (Tx baru).
-//   - inputNew mode: takeaway ATAU (dineIn + meja kosong)
-//     -> CartPanel render cart input + tombol Simpan/Bayar.
+// Isi file dibagi jadi beberapa bagian (cari tulisan "BAGIAN ..."):
+//   BAGIAN 1 — Ingatan layar (hal yang bisa berubah saat dipakai)
+//   BAGIAN 2 — Ambil data dari server
+//   BAGIAN 3 — Status tiap meja (kosong / terisi / dibayar sebagian / digabung)
+//   BAGIAN 4 — Mode tampilan (lagi melihat pesanan, atau lagi mengetik?)
+//   BAGIAN 5 — Simpan perubahan ke server
+//   BAGIAN 6 — Apa yang terjadi saat tombol diklik
+//   BAGIAN 7 — Kirim semua ke tampilan
+//
+// Beberapa istilah yang sering muncul:
+//   - "pesanan" / "transaksi" = satu bon/tagihan.
+//   - "makan di tempat" (dineIn) pakai meja; "bungkus" (takeaway) tidak.
+//   - "shift" = sesi kerja kasir (buka kas sampai tutup kas).
 
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { menuService } from '@/services/menuService'
-import { shiftService } from '@/services/shiftService'
 import { transactionService } from '@/services/transactionService'
 import { useCartStore, cartItemCount } from '@/stores/cartStore'
 import { resolveStockUsage } from '@/lib/stock'
 import { useStock } from '@/hooks/useStock'
+import { useShift } from '@/hooks/useShift'
+import { deriveTableStatus } from '@/lib/tableStatus'
+import { planTablePayment } from '@/lib/payment'
 import { useAuthStore } from '@/stores/authStore'
 import { queryKeys } from '@/lib/queryKeys'
 import { useToast } from '@/design-system/hooks/useToast'
@@ -36,21 +47,38 @@ export function usePosData() {
   const confirm = useConfirm()
   const { user } = useAuthStore()
 
+  // ============================================================
+  // BAGIAN 1 — Ingatan layar
+  // Hal-hal yang bisa berubah selama halaman dipakai. Begitu salah
+  // satunya berubah, tampilan otomatis ikut menyesuaikan.
+  // ============================================================
+
+  // Apakah keranjang sedang ditampilkan di layar HP (tampilan kecil).
   const [showMobileCart, setShowMobileCart] = useState(false)
-  // REV 2.10: menu varian/paket yang lagi dipilih via VariantPickerModal.
+  // Menu yang sedang dipilih di jendela varian/paket (mis. Ayam: Dada/Paha).
+  // null = tidak ada jendela yang terbuka.
   const [pickerMenu, setPickerMenu] = useState<Menu | null>(null)
+  // Apakah jendela "Buka Shift" sedang terbuka.
   const [showOpenShiftDialog, setShowOpenShiftDialog] = useState(false)
-  // REV 2.4: mode input vs view (read-only) di CartPanel.
+  // Mode keranjang: true = sedang mengetik pesanan baru; false = cuma melihat
+  // pesanan yang sudah ada di meja.
   const [inputMode, setInputMode] = useState(false)
-  // REV 2.5: target pembayaran (Tx + meja + kandidat merge). Diset oleh
-  // handleSubmitAndPay / handlePayTable / handlePayOrder. PaymentModal kemudian
-  // owns addPayment/removePayment lifecycle + own query subscription.
+  // Data untuk jendela Pembayaran. Saat kasir menekan "Bayar", tiga hal ini diisi
+  // lalu jendela Pembayaran terbuka dan mengurus sisanya.
+  //   - paymentTransactionId : pesanan mana yang dibayar
+  //   - paymentTableNumber   : meja berapa
+  //   - paymentCandidates    : pesanan lain di meja yang ikut digabung & dibayar bersama
+  //   - paymentAllowCombine  : boleh tampilkan tombol "Gabung Meja Lain"? Hanya true
+  //     saat bayar 1 meja PENUH (tombol Bayar meja). Saat "Bayar Pesanan ini saja"
+  //     -> false, karena gabung itu urusan antar-meja, bukan antar-pesanan satu meja.
   const [paymentTransactionId, setPaymentTransactionId] = useState<number | null>(null)
   const [paymentTableNumber, setPaymentTableNumber] = useState<number | null>(null)
   const [paymentCandidates, setPaymentCandidates] = useState<number[]>([])
+  const [paymentAllowCombine, setPaymentAllowCombine] = useState(false)
 
-  // edit varian item Pesanan terbuka. Set oleh handleEditVariant,
-  // mengontrol VariantPickerModal kedua (mode edit, pre-filled dari item tersimpan).
+  // Item pesanan yang sedang diganti variannya (mis. dari Dada ke Paha). Ini
+  // mengontrol jendela varian versi "edit" yang sudah terisi pilihan lamanya.
+  // null = tidak sedang mengedit.
   const [variantEdit, setVariantEdit] = useState<{
     transactionId: number
     itemId: number
@@ -59,10 +87,10 @@ export function usePosData() {
   } | null>(null)
 
   const cart = useCartStore()
-  // Connector stok tunggal: sisa & cap stok yang sudah memperhitungkan isi cart.
+  // Penghubung stok: sisa stok + apakah sudah mentok, sudah memperhitungkan isi keranjang.
   const stock = useStock()
 
-  // Jika datang dari /pos/:tableNumber, preset tableNumber + orderType=dineIn.
+  // Kalau halaman dibuka lewat alamat /pos/5, otomatis pilih Meja 5 + mode makan di tempat.
   useEffect(() => {
     if (urlTable) {
       const parsedTableNumber = Number(urlTable)
@@ -73,96 +101,153 @@ export function usePosData() {
     }
   }, [urlTable])
 
-  // saat pindah meja atau ganti orderType, reset inputMode HANYA kalau cart kosong -
-  // supaya view mode bisa auto-engage di context baru. Kalau cart ada items (user lagi
-  // build pesanan), JANGAN reset apapun (build-then-assign UX).
+  // Saat ganti meja atau ganti jenis pesanan: kalau keranjang kosong, kembali ke mode
+  // "lihat". Kalau keranjang masih ada isinya (kasir lagi menyusun pesanan), jangan diutak-atik.
   useEffect(() => {
     if (cart.items.length === 0) {
       setInputMode(false)
     }
   }, [cart.tableNumber, cart.orderType])
 
-  // ambil daftar menu (active only + info stok + urut terlaris).
+  // ============================================================
+  // BAGIAN 2 — Ambil data dari server
+  // Data ini menyegarkan diri otomatis (beberapa diperiksa ulang tiap
+  // beberapa detik) supaya layar selalu menampilkan yang terbaru.
+  // ============================================================
+
+  // Mengambil daftar menu yang aktif dengan stoknya
   const { data: menus = [], isLoading: menusLoading } = useQuery({
-    queryKey: queryKeys.menusPos,
+    queryKey: queryKeys.menusPos,// label cache (dipakai lagi saat invalidate, line 214)
     queryFn: () =>
-      menuService.list({ activeOnly: true, includeStock: true, includePopularity: true }),
+      menuService.list({         // → GET /api/menus
+        activeOnly: true,
+        includeStock: true,      // tiap menu bawa portionStock.currentQty (stok DB)
+        includePopularity: true, // tiap menu bawa salesCount (urutan laris)
+      }),
   })
 
-  const { data: activeShifts = [], isLoading: shiftLoading } = useQuery({
-    queryKey: queryKeys.activeShifts,
-    queryFn: () => shiftService.getActiveShifts(),
-    refetchInterval: 25_000,
-    refetchOnMount: 'always',
-  })
-  // REV 2.3 shift-decoupling: pakai single active shift untuk header info + create payload.
-  const singleActiveShift = activeShifts.length === 1 ? activeShifts[0]! : null
+  // Info shift dari satu connector (useShift) - tidak query getActiveShifts sendiri.
+  // Lihat hooks/useShift.ts. overdueShift dipakai untuk memblok input + arahkan tutup.
+  const { activeShifts, isLoading: shiftLoading, singleActiveShift, overdueShift } = useShift()
 
-  // REV 2.4: pesanan aktif per meja (untuk view mode dineIn).
+  // Pesanan yang masih berjalan di meja yang sedang dipilih (hanya untuk makan di tempat).
   const { data: activeOrders = [] } = useQuery({
     queryKey: queryKeys.transactions.byTable(cart.tableNumber),
     queryFn: () => transactionService.listByTable(cart.tableNumber!, 'open'),
     enabled: cart.orderType === 'dineIn' && cart.tableNumber !== null,
   })
 
-  // REV 2.4: takeaway terbuka (untuk view mode takeaway). Tiap takeaway = Tx independen.
+  // Pesanan bungkus yang masih berjalan. Tiap bungkus = pesanan sendiri.
   const { data: openTakeaways = [] } = useQuery({
     queryKey: queryKeys.transactions.openTakeaway,
-    queryFn: () => transactionService.list({ status: 'open', orderType: 'takeaway' }),
+    queryFn: () =>
+      transactionService.list({
+        status: 'open',
+        orderType: 'takeaway',
+      }),
     enabled: cart.orderType === 'takeaway',
   })
 
-  // REV 2.13: okupansi meja sistem-wide untuk marker di picker CartPanel. Reuse cache
-  // key TablesPage (open-today) supaya tidak ada fetch ganda.
+  // Semua pesanan makan-di-tempat yang masih berjalan hari ini (semua meja). Dipakai
+  // untuk menandai status tiap meja di pemilih meja. (Pakai data yang sama dengan
+  // halaman Status Meja supaya tidak ambil dua kali.)
   const today = new Date().toISOString().substring(0, 10)
   const { data: openDineInToday = [] } = useQuery({
     queryKey: queryKeys.transactions.openToday,
     queryFn: () =>
-      transactionService.list({ status: 'open', orderType: 'dineIn', date: today }),
-    refetchInterval: 30_000,
+      transactionService.list({
+        status: 'open',
+        orderType: 'dineIn',
+        date: today,
+      }),
   })
-  const occupiedTableNumbers = new Set<number>()
-  for (const transaction of openDineInToday) {
-    if (transaction.tableNumber !== null && transaction.mergedIntoId === null) {
-      occupiedTableNumbers.add(transaction.tableNumber)
-    }
-  }
 
-  // Derived mode: viewMode true -> CartPanel render ActiveOrdersView/ActiveTakeawaysView.
+  // ============================================================
+  // BAGIAN 3 — Status tiap meja
+  // Status meja tidak disimpan di mana-mana, tapi DIHITUNG dari daftar
+  // pesanan di atas. Perhitungannya ditaruh di file terpisah biar rapi.
+  // Penjelasan lengkap: docs/penjelasan-kode/ALUR-CART-PEMBAYARAN.md
+  // ============================================================
+
+  // Sekali hitung, langsung dapat semua penanda meja: mana yang terisi, mana yang
+  // baru dibayar sebagian, mana yang sudah digabung ke meja lain, dll.
+  // selectedTableNumber = meja yang sedang dipilih (null kalau lagi pesanan bungkus).
+  const {
+    occupiedTableNumbers,
+    partialPaidTableNumbers,
+    mergedAwayTableNumbers,
+    mergedTargetTableNumbers,
+    mergedAwayOrders,
+    isSelectedTableMergedAway,
+    mergedTargetTableNumber,
+    mergedInGroups,
+    tableOrders,
+    tableLevelPartiallyPaid,
+  } = deriveTableStatus({
+    openDineInToday,
+    activeOrders,
+    selectedTableNumber: cart.orderType === 'dineIn' ? cart.tableNumber : null,
+  })
+
+  // Apakah meja yang sedang dipilih sudah dibayar sebagian? Kalau ya, meja DIKUNCI:
+  // tidak boleh tambah/ubah pesanan, hanya boleh melanjutkan pembayaran sampai lunas.
+  const isSelectedTablePartiallyPaid = activeOrders.some((order) => order.payments.length > 0)
+
+  // ============================================================
+  // BAGIAN 4 — Mode tampilan
+  // Menentukan keranjang menampilkan apa: daftar pesanan yang sudah ada
+  // (mode "lihat"), atau form untuk mengetik pesanan baru (mode "input").
+  // ============================================================
+
+  // Mode "lihat" makan di tempat: ada meja dipilih + ada pesanannya + tidak sedang mengetik.
   const isDineInViewMode =
     cart.orderType === 'dineIn' && cart.tableNumber !== null && activeOrders.length > 0 && !inputMode
+  // Mode "lihat" bungkus: ada pesanan bungkus + tidak sedang mengetik.
   const isTakeawayViewMode =
     cart.orderType === 'takeaway' && openTakeaways.length > 0 && !inputMode
+  // Sedang mode "lihat" (salah satu dari dua di atas).
   const isViewMode = isDineInViewMode || isTakeawayViewMode
 
-  // Cache yang basi setelah pesanan dibuat/diubah/dihapus. Dikumpulkan di SATU tempat
-  // supaya tiap mutation tidak perlu mengulang daftar invalidasi (sumber bug stale-cache).
-  // queryKeys.transactions.all = prefix ['transactions'] -> mencakup byTable + openTakeaway + openToday.
+  // ============================================================
+  // BAGIAN 5 — Simpan perubahan ke server
+  // Tiap aksi yang mengubah data (buat / hapus / ubah pesanan) dikirim
+  // ke server di sini, lalu data di layar diminta menyegarkan diri.
+  // ============================================================
+
+  // Setelah pesanan dibuat/diubah/dihapus, minta data-data ini diambil ulang dari server
+  // supaya layar tidak menampilkan angka lama. Dikumpulkan di satu tempat biar tidak ada
+  // yang kelupaan disegarkan (ini dulu sumber bug "angka tidak update").
   const invalidateAfterOrderChange = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.menusPos })
     queryClient.invalidateQueries({ queryKey: queryKeys.cashierDashboard })
     queryClient.invalidateQueries({ queryKey: queryKeys.transactions.all })
+    // Penjualan/void mengurangi/mengembalikan stok porsi → halaman Stok (kalau sedang
+    // terbuka) ikut disegarkan biar angkanya tidak ketinggalan.
+    queryClient.invalidateQueries({ queryKey: queryKeys.portionStocks })
   }
 
+  // Simpan pesanan baru ke server.
   const createMutation = useMutation({
     mutationFn: transactionService.create,
     onSuccess: (transaction) => {
       toast.success(`Tx #${transaction.id} disimpan`)
       invalidateAfterOrderChange()
-      // REV 2.4: clearItems (bukan reset penuh) supaya tableNumber/orderType tetap -
-      // view mode auto-engage setelah Tx baru muncul di activeOrders/openTakeaways.
+      // Kosongkan isi keranjang saja (meja & jenis pesanan tetap) supaya layar otomatis
+      // pindah ke mode "lihat" begitu pesanan baru muncul.
       cart.clearItems()
       setInputMode(false)
       setShowMobileCart(false)
     },
     onError: (error: Error) => {
       toast.error(error.message || 'Gagal membuat transaksi')
+      // Kalau gagal karena shift belum dibuka, segarkan info shift.
       if (/buka shift|shift kasir aktif/i.test(error.message)) {
         queryClient.invalidateQueries({ queryKey: queryKeys.activeShifts })
       }
     },
   })
 
+  // Hapus satu item dari pesanan yang sudah ada.
   const deleteItemMutation = useMutation({
     mutationFn: (input: { transactionId: number; itemId: number }) =>
       transactionService.deleteItem(input.transactionId, input.itemId),
@@ -173,8 +258,7 @@ export function usePosData() {
     onError: (error: Error) => toast.error(error.message || 'Gagal hapus item'),
   })
 
-  // REV 2.4: update qty + notes per item dari Pesanan open. Backend adjust stock delta
-  // + audit log + recompute subtotal.
+  // Ubah jumlah atau catatan satu item pesanan. Server menyesuaikan stok otomatis.
   const updateItemMutation = useMutation({
     mutationFn: (input: { transactionId: number; itemId: number; qty?: number; notes?: string | null }) =>
       transactionService.updateItem(input.transactionId, input.itemId, {
@@ -187,8 +271,8 @@ export function usePosData() {
     onError: (error: Error) => toast.error(error.message || 'Gagal update item'),
   })
 
-  // REV 2.14: ubah varian/paket item Pesanan terbuka. Backend reverse stok lama ->
-  // apply stok baru + update harga/cost/subtotal.
+  // Ganti varian/paket satu item (mis. Dada -> Paha). Server membalik stok yang lama
+  // lalu memakai stok yang baru, dan harga ikut menyesuaikan.
   const changeVariantMutation = useMutation({
     mutationFn: (input: {
       transactionId: number
@@ -213,8 +297,62 @@ export function usePosData() {
     onError: (error: Error) => toast.error(error.message || 'Gagal mengubah varian'),
   })
 
-  // klik kartu menu: varian/paket -> buka picker; simple -> langsung tambah ke cart.
+  // Penjaga: meja yang sudah digabung ke meja lain tidak boleh ditambah pesanan
+  // (tagihannya sudah pindah ke meja tujuan). Tampilkan peringatan lalu batalkan.
+  // Mengembalikan true kalau aksi ditolak.
+  const rejectIfMergedAway = (): boolean => {
+    if (isSelectedTableMergedAway) {
+      toast.error(
+        `Meja ${cart.tableNumber} sudah digabung ke Meja ${mergedTargetTableNumber ?? 'lain'}. tidak dapat menambah pesanan.`,
+      )
+      return true
+    }
+    return false
+  }
+
+  // Lepaskan pesanan-pesanan satu meja dari gabungan (dipanggil dari meja tujuan).
+  // Hanya boleh selama belum ada pembayaran di meja tujuan. Setelah dilepas, pesanan
+  // kembali berdiri sendiri di mejanya masing-masing.
+  const unmergeTableMutation = useMutation({
+    mutationFn: async (sourceOrderIds: number[]) => {
+      for (const sourceOrderId of sourceOrderIds) {
+        await transactionService.unmerge(sourceOrderId)
+      }
+    },
+    onSuccess: () => {
+      toast.success('Meja dilepas dari gabungan')
+      invalidateAfterOrderChange()
+    },
+    onError: (error: Error) => toast.error(error.message || 'Gagal lepas gabungan'),
+  })
+
+  // Lepas satu meja sumber dari gabungan.
+  const handleUnmergeTable = (orders: Transaction[]) => {
+    unmergeTableMutation.mutate(orders.map((order) => order.id))
+  }
+
+  // Penjaga: meja yang sudah dibayar sebagian terkunci — tidak boleh tambah/ubah
+  // pesanan. Mengembalikan true kalau aksi ditolak.
+  const rejectIfTablePartiallyPaid = (): boolean => {
+    if (isSelectedTablePartiallyPaid) {
+      toast.error(`Meja ${cart.tableNumber} sudah melakukan bayar sebagian. Selesaikan pembayarannya dulu sebelum menambah pesanan.`)
+      return true
+    }
+    return false
+  }
+
+  // ============================================================
+  // BAGIAN 6 — Apa yang terjadi saat tombol diklik
+  // Tiap fungsi "handle..." dipanggil dari satu tombol/aksi di layar.
+  // Polanya selalu sama: cek dulu kalau perlu -> ubah ingatan layar ATAU
+  // kirim ke server -> selesai.
+  // ============================================================
+
+  // Klik kartu menu. Menu varian/paket -> buka jendela pilihan dulu. Menu biasa ->
+  // langsung masuk keranjang (kalau stok masih cukup).
   const handleMenuClick = (menu: Menu) => {
+    if (rejectIfMergedAway()) return
+    if (rejectIfTablePartiallyPaid()) return
     if (menu.kind === 'variant' || menu.kind === 'paket') {
       setPickerMenu(menu)
       return
@@ -224,7 +362,7 @@ export function usePosData() {
       toast.error(`Stok ${menu.name} tidak cukup`)
       return
     }
-    // klik = "tambah ke cart" + auto-switch ke input mode supaya cart langsung terlihat.
+    // Masukkan ke keranjang + langsung buka keranjang supaya kasir lihat.
     setInputMode(true)
     cart.addItem({
       menuId: menu.id,
@@ -235,11 +373,12 @@ export function usePosData() {
     })
   }
 
-  // VariantPickerModal confirm -> addItem dengan varian/paket/preferences.
+  // Setelah memilih varian/paket di jendela, masukkan ke keranjang.
   const handlePickerConfirm = (result: VariantPickResult) => {
     if (!pickerMenu) return
-    // Guard stok di titik tambah (lihat addingExceedsStock). result.stockUsage sudah
-    // mengikuti SKU (incl hop varian) dari resolveStockUsage di picker.
+    if (rejectIfMergedAway()) return
+    if (rejectIfTablePartiallyPaid()) return
+    // Pastikan stok cukup sebelum masuk keranjang (stok sudah mengikuti varian terpilih).
     if (stock.isAtStockLimit(result.stockUsage)) {
       toast.error(`Stok untuk ${pickerMenu.name} tidak cukup`)
       return
@@ -259,10 +398,10 @@ export function usePosData() {
     setPickerMenu(null)
   }
 
+  // Susun isi keranjang jadi bentuk yang dimengerti server (untuk membuat pesanan baru).
+  // Mengembalikan null kalau shift belum dibuka (server yang mengisi shift-nya sendiri).
   const buildCreatePayload = () => {
     if (!singleActiveShift) return null
-    // REV 2.3: payload TIDAK include shiftId - backend auto-resolve.
-    // REV 2.10: map varian/paketChoices/preferences ke OrderItemInput.
     return {
       orderType: cart.orderType,
       tableNumber: cart.orderType === 'dineIn' && cart.tableNumber ? cart.tableNumber : undefined,
@@ -282,12 +421,14 @@ export function usePosData() {
     }
   }
 
+  // Tombol "Simpan": simpan pesanan tanpa langsung bayar.
   const handleSubmit = () => {
     const payload = buildCreatePayload()
     if (!payload) return
     createMutation.mutate(payload)
   }
 
+  // Tombol "Simpan & Bayar": simpan pesanan lalu langsung buka jendela Pembayaran.
   const handleSubmitAndPay = () => {
     const payload = buildCreatePayload()
     if (!payload) return
@@ -295,46 +436,67 @@ export function usePosData() {
       onSuccess: (transaction: Transaction) => {
         toast.success(`Tx #${transaction.id} dibuat - lanjut bayar`)
         invalidateAfterOrderChange()
-        // REV 2.5: buka PaymentModal dengan Tx baru. PaymentModal owns sisa flow.
+        // Buka jendela Pembayaran untuk pesanan yang baru dibuat. Bayar satu pesanan
+        // baru saja -> tidak menampilkan tombol Gabung Meja.
         setPaymentTransactionId(transaction.id)
         setPaymentTableNumber(transaction.tableNumber)
+        setPaymentAllowCombine(false)
       },
     })
   }
 
-  // REV 2.4: view mode -> "Tambah Pesanan". Cart items TIDAK di-clear (build-then-assign).
+  // Tombol "Tambah Pesanan" (saat sedang melihat pesanan meja): pindah ke mode input.
+  // Isi keranjang TIDAK dihapus (boleh disusun dulu baru ditempel ke meja).
   const handleAddPesanan = () => {
+    if (rejectIfTablePartiallyPaid()) return
     setInputMode(true)
   }
 
-  // REV 2.4: addPesanan mode -> "Batal". Clear items + balik ke read-only.
+  // Tombol "Batal": buang isi keranjang + kembali ke mode lihat.
   const handleCancelInput = () => {
     cart.clearItems()
     setInputMode(false)
   }
 
-  // REV 2.5: dine-in "Bayar (Semua)". TIDAK merge di sini - cuma resolve target Tx +
-  // kumpulkan kandidat ID untuk picker di PaymentModal. Merge terjadi atomik di dalam
-  // PaymentModal pas user confirm addPayment (kalau cancel -> no merge -> no stuck).
+  // Tombol "Bayar (Semua)" untuk makan di tempat. Aturan "pesanan mana yang jadi induk,
+  // mana yang ikut digabung, boleh-tidaknya tombol Gabung Meja Lain" dihitung oleh
+  // planTablePayment (lib/payment.ts) supaya logikanya satu tempat + gampang dites.
+  // Catatan: di sini BELUM ada yang digabung — penggabungan baru terjadi saat kasir
+  // benar-benar menekan bayar di jendela. Jadi kalau batal, tidak ada yang nyangkut.
   const handlePayTable = () => {
-    if (activeOrders.length === 0) return
-    const sorted = [...activeOrders].sort((orderA, orderB) => orderA.createdAt.localeCompare(orderB.createdAt))
-    const target = sorted[0]!
-    const candidates = sorted.slice(1).map((order) => order.id)
-    setPaymentTransactionId(target.id)
-    setPaymentTableNumber(target.tableNumber)
-    setPaymentCandidates(candidates)
+    const plan = planTablePayment(activeOrders)
+    if (plan === null) return // meja kosong, tidak ada yang dibayar
+    setPaymentTransactionId(plan.targetTransactionId)
+    setPaymentTableNumber(plan.targetTableNumber)
+    setPaymentCandidates(plan.candidateSourceIds)
+    setPaymentAllowCombine(plan.allowCombine)
   }
 
-  // REV 2.5: per-Tx Bayar - single Tx, tanpa merge. Dipakai takeaway pay + per-Pesanan
-  // dineIn pay. paymentCandidates kosong -> PaymentModal tidak render picker.
+  // Bayar satu pesanan saja (tanpa gabung). Dipakai untuk bungkus + bayar per-pesanan
+  // di meja. Karena tidak ada kandidat, jendela Pembayaran tidak menampilkan pemilih.
   const handlePayOrder = (transaction: Transaction) => {
     setPaymentTransactionId(transaction.id)
     setPaymentTableNumber(transaction.tableNumber)
     setPaymentCandidates([])
+    // Bayar satu pesanan saja -> tombol Gabung Meja disembunyikan.
+    setPaymentAllowCombine(false)
   }
 
-  // REV 2.4: hapus item dari Pesanan open (confirm dulu). Backend reverse stock + audit.
+  // Meja yang sudah digabung ke meja lain: tombol Bayar tidak membuka jendela di sini,
+  // cukup pindah ke meja tujuan. Pembayaran (termasuk pesanan meja ini) dilakukan di
+  // sana — supaya satu tempat + riwayatnya tampil lengkap.
+  //
+  // Pindah meja pakai setTableNumber (lewat state) — SAMA seperti pemilih meja di cart.
+  // Dulu pakai navigate('/pos/<n>'); masalahnya kalau URL kebetulan sudah di /pos/<n>
+  // (mis. sisa navigate sebelumnya, padahal meja dipindah lewat state), navigate ke
+  // alamat yang sama dianggap "tak berubah" → tombol mental & meja tak pindah.
+  const handlePayMergedTarget = () => {
+    if (mergedTargetTableNumber === null) return
+    cart.setOrderType('dineIn')
+    cart.setTableNumber(mergedTargetTableNumber)
+  }
+
+  // Hapus item dari pesanan (tanya dulu lewat konfirmasi). Server membalik stoknya.
   const handleDeleteItem = async (transactionId: number, itemId: number, itemLabel: string) => {
     const confirmed = await confirm({
       title: 'Hapus item ini?',
@@ -344,21 +506,32 @@ export function usePosData() {
       tone: 'danger',
     })
     if (!confirmed) return
-    deleteItemMutation.mutate({ transactionId, itemId })
+    deleteItemMutation.mutate({
+      transactionId,
+      itemId,
+    })
   }
 
-  // REV 2.4: update qty item - tanpa confirm (tombol +/- sudah obvious).
+  // Ubah jumlah item (tombol +/-). Tanpa konfirmasi karena sudah jelas.
   const handleUpdateItemQty = (transactionId: number, itemId: number, newQty: number) => {
-    if (newQty < 1) return // safety; UI sudah disable saat qty=1
-    updateItemMutation.mutate({ transactionId, itemId, qty: newQty })
+    if (newQty < 1) return // pengaman; tombol sudah dimatikan saat jumlah = 1
+    updateItemMutation.mutate({
+      transactionId,
+      itemId,
+      qty: newQty,
+    })
   }
 
-  // REV 2.4: update notes item - string kosong = clear notes (jadi null di backend).
+  // Ubah catatan item. Catatan kosong = hapus catatan.
   const handleUpdateItemNotes = (transactionId: number, itemId: number, newNotes: string) => {
-    updateItemMutation.mutate({ transactionId, itemId, notes: newNotes.trim() })
+    updateItemMutation.mutate({
+      transactionId,
+      itemId,
+      notes: newNotes.trim(),
+    })
   }
 
-  // REV 2.14: buka VariantPickerModal pre-filled untuk item Pesanan terbuka.
+  // Buka jendela varian versi "edit" untuk satu item pesanan, sudah terisi pilihan lamanya.
   const handleEditVariant = (transactionId: number, itemId: number) => {
     const order = activeOrders.find((candidate) => candidate.id === transactionId)
     const item = order?.items.find((candidate) => candidate.id === itemId)
@@ -371,10 +544,15 @@ export function usePosData() {
       toast.error('Menu untuk item ini tidak tersedia (mungkin nonaktif)')
       return
     }
-    setVariantEdit({ transactionId, itemId, menu, item })
+    setVariantEdit({
+      transactionId,
+      itemId,
+      menu,
+      item,
+    })
   }
 
-  // REV 2.14: konfirmasi VariantPickerModal mode edit -> jalankan changeVariantMutation.
+  // Setelah memilih varian baru di jendela edit, kirim perubahannya ke server.
   const handleChangeVariant = (result: VariantPickResult) => {
     if (!variantEdit) return
     changeVariantMutation.mutate({
@@ -386,48 +564,66 @@ export function usePosData() {
     })
   }
 
-  // REV 2.5: dipanggil PaymentModal saat Tx fully paid. Cleanup state UI + cart.
+  // Dipanggil saat pembayaran sudah lunas: bersihkan keranjang + tutup semua jendela/mode.
   const handlePaymentSuccess = () => {
     cart.clearItems()
     setPaymentTransactionId(null)
     setPaymentTableNumber(null)
     setPaymentCandidates([])
+    setPaymentAllowCombine(false)
     setShowMobileCart(false)
     setInputMode(false)
   }
 
-  // OpenShiftDialog sukses -> tutup dialog + refresh daftar shift aktif.
+  // Setelah berhasil buka shift: tutup jendelanya + segarkan info shift.
   const handleOpenShiftSuccess = () => {
     setShowOpenShiftDialog(false)
     queryClient.invalidateQueries({ queryKey: queryKeys.activeShifts })
   }
 
+  // Jumlah seluruh item di keranjang (untuk badge angka).
   const totalItems = cartItemCount(cart.items)
-  // REV 2.12: shift tunggal yang aktif tapi sudah basi -> blok input, arahkan tutup.
-  const overdueShift = activeShifts.find((shift) => shift.isOverdue) ?? null
+
+  // ============================================================
+  // BAGIAN 7 — Kirim semua ke tampilan
+  // Semua data + aksi di atas diserahkan ke halaman (PosPage) supaya bisa
+  // ditampilkan. Halaman tidak menghitung apa pun sendiri — tinggal pakai.
+  // ============================================================
 
   return {
-    // router & info
+    // navigasi & info pengguna
     navigate,
     user,
     singleActiveShift,
-    // status shift / gate render
+    // status shift
     shiftLoading,
     activeShifts,
     overdueShift,
-    // data utama untuk View
+    // data utama untuk ditampilkan
     menus,
     menusLoading,
     activeOrders,
+    // Daftar pesanan meja yang sudah menyatu (berdiri-sendiri + se-meja yang digabung)
+    // untuk ditampilkan sebagai Pesanan #1, #2. activeOrders tetap dikirim untuk hitungan
+    // lain (mis. cek meja terisi).
+    tableOrders,
+    tableLevelPartiallyPaid,
     openTakeaways,
     occupiedTableNumbers,
+    partialPaidTableNumbers,
+    mergedAwayTableNumbers,
+    mergedTargetTableNumbers,
+    isSelectedTableMergedAway,
+    mergedAwayOrders,
+    mergedTargetTableNumber,
+    mergedInGroups,
     isViewMode,
     totalItems,
-    // status mutation (loading flags untuk View)
+    // penanda "sedang memproses" (untuk menonaktifkan tombol sementara)
     isCreating: createMutation.isPending,
     isDeletingItem: deleteItemMutation.isPending,
     isUpdatingItem: updateItemMutation.isPending,
-    // state modal/UI yang dibaca + diubah View
+    // ingatan layar yang dibaca & diubah oleh tampilan
     showMobileCart,
     setShowMobileCart,
     pickerMenu,
@@ -439,10 +635,12 @@ export function usePosData() {
     paymentTransactionId,
     paymentTableNumber,
     paymentCandidates,
+    paymentAllowCombine,
     setPaymentTransactionId,
     setPaymentTableNumber,
     setPaymentCandidates,
-    // aksi (View tidak memanggil mutation/queryClient langsung)
+    setPaymentAllowCombine,
+    // aksi tombol (tampilan memanggil ini, tidak menyentuh server langsung)
     handleMenuClick,
     handlePickerConfirm,
     handleSubmit,
@@ -451,6 +649,9 @@ export function usePosData() {
     handleCancelInput,
     handlePayTable,
     handlePayOrder,
+    handlePayMergedTarget,
+    handleUnmergeTable,
+    isUnmergingTable: unmergeTableMutation.isPending,
     handleDeleteItem,
     handleUpdateItemQty,
     handleUpdateItemNotes,

@@ -3,6 +3,8 @@
 // Halaman ini SENGAJA tipis: semua logika (data, aksi, mutasi, invalidasi cache) ada di
 // Controller usePosData(). PosPage cukup memanggil hook itu, lalu menyusun komponen anak
 // (MenuGrid, CartPanel, modal-modal) dan membagikan data + aksi dari `pos` ke mereka.
+//
+// Query DB tiap bagian (detail lengkap): docs/penjelasan-kode/QUERY-DATABASE.md
 
 import { ShoppingCart, Wallet, ArrowLeft, Info, AlertTriangle } from 'lucide-react'
 import MenuGrid from '@/components/MenuGrid'
@@ -19,10 +21,20 @@ import { usePosData } from './usePosData'
 export default function PosPage() {
   const pos = usePosData()
 
-  // REV 2.3 shift-decoupling: gate 3-case per jumlah shift aktif.
+  // Penjaga shift: tampilan beda tergantung berapa shift yang sedang aktif (0 / 1 / 2+).
   if (!pos.shiftLoading && pos.activeShifts.length !== 1) {
     return (
       <>
+        {/* 
+            [shifts.service.ts getActiveShifts] 
+            
+            shift yang sedang aktif (nama kasir + tipe shift di header):
+            SELECT s.id, s.type, s.date, s.cashier_id, s.opening_cash, u.name AS cashier_name
+            FROM shifts s
+            JOIN users u ON u.id = s.cashier_id
+            WHERE s.active_marker = 1
+            ORDER BY s.created_at DESC;
+            */}
         <ShiftGate
           activeShifts={pos.activeShifts}
           role={pos.user?.role ?? 'waiter'}
@@ -30,6 +42,9 @@ export default function PosPage() {
           onGoToSettlement={() => pos.navigate('/settlement')}
         />
         {pos.showOpenShiftDialog && (
+          /* [shifts.service.ts openShift] — buka kasir:
+             INSERT INTO shifts (date, type, cashier_id, opening_cash, active_marker, created_at)
+             VALUES (CURDATE(), 'pagi', :cashier_id, :opening_cash, 1, NOW()); */
           <OpenShiftDialog
             onClose={() => pos.setShowOpenShiftDialog(false)}
             onSuccess={pos.handleOpenShiftSuccess}
@@ -39,7 +54,7 @@ export default function PosPage() {
     )
   }
 
-  // REV 2.12: shift tunggal yang aktif tapi sudah basi -> blok input, arahkan tutup.
+  // Satu shift aktif tapi sudah lewat harinya → blokir input, arahkan ke Tutup Kasir.
   if (!pos.shiftLoading && pos.overdueShift) {
     return <OverdueShiftGate shift={pos.overdueShift} onGoToSettlement={() => pos.navigate('/settlement')} />
   }
@@ -68,11 +83,47 @@ export default function PosPage() {
             </p>
           </div>
         </header>
+        {/*
+            [menus.service.ts listMenus]  (varian/paket ikut dimuat untuk picker, bukan grid)
+
+            daftar menu di grid (nama, kategori, harga, stok) + diurutkan "terlaris" → kategori → nama:
+            SELECT m.id, m.name, m.category, m.price, m.stock_type, ps.current_qty, ps.min_stock,
+              COALESCE(sold.terjual, 0) AS terjual
+            FROM menus m
+            LEFT JOIN portion_stocks ps ON ps.menu_id = m.id
+            LEFT JOIN (
+              SELECT ti.menu_id, SUM(ti.qty) AS terjual
+              FROM transaction_items ti
+              JOIN transactions t ON t.id = ti.transaction_id
+              WHERE t.status = 'paid' AND t.merged_into_id IS NULL
+              GROUP BY ti.menu_id
+            ) sold ON sold.menu_id = m.id
+            WHERE m.is_active = 1 AND m.pos_visible = 1
+            ORDER BY terjual DESC, m.category ASC, m.name ASC;
+            */}
         <MenuGrid menus={pos.menus} onMenuClick={pos.handleMenuClick} loading={pos.menusLoading} />
       </div>
 
       {/* Cart desktop */}
       <div className="hidden md:flex w-80 lg:w-96 flex-shrink-0">
+        {/*
+            [transactions.service.ts] — efek stok, audit, auto-void, gabung: QUERY-DATABASE.md
+
+            menampilkan pesanan:
+            SELECT * FROM transactions WHERE table_number = :meja AND status = 'open';
+            SELECT ti.*, m.name AS menu_name FROM transaction_items ti JOIN menus m ON m.id = ti.menu_id
+              WHERE ti.transaction_id IN (SELECT id FROM transactions WHERE table_number = :meja AND status = 'open');
+            SELECT * FROM transaction_payments
+              WHERE transaction_id IN (SELECT id FROM transactions WHERE table_number = :meja AND status = 'open');  -- pembayaran (kalau dicicil)
+            SELECT * FROM transactions WHERE status = 'open' AND order_type = 'takeaway';                         -- bungkus
+            SELECT * FROM transactions WHERE status = 'open' AND order_type = 'dine_in' AND DATE(created_at) = CURDATE();  -- semua meja hari ini
+
+            aksi tombol (statement inti):
+            Submit  : INSERT INTO transactions (...);  INSERT INTO transaction_items (...);
+            +/-     : UPDATE transaction_items SET qty = :qty, subtotal = :harga * :qty WHERE id = :item_id;
+            catatan : UPDATE transaction_items SET notes = :catatan WHERE id = :item_id;
+            hapus   : DELETE FROM transaction_items WHERE id = :item_id;
+          */}
         <CartPanel
           disabled={pos.isCreating}
           onSubmit={pos.handleSubmit}
@@ -80,6 +131,8 @@ export default function PosPage() {
           isSubmitting={pos.isCreating}
           viewMode={pos.isViewMode}
           activeOrders={pos.activeOrders}
+          tableOrders={pos.tableOrders}
+          tableLevelPartiallyPaid={pos.tableLevelPartiallyPaid}
           openTakeaways={pos.openTakeaways}
           onAddPesanan={pos.handleAddPesanan}
           onCancelInput={pos.handleCancelInput}
@@ -93,6 +146,16 @@ export default function PosPage() {
           isDeleting={pos.isDeletingItem}
           isUpdatingItem={pos.isUpdatingItem}
           occupiedTables={pos.occupiedTableNumbers}
+          partialPaidTables={pos.partialPaidTableNumbers}
+          mergedAwayTables={pos.mergedAwayTableNumbers}
+          mergedTargetTables={pos.mergedTargetTableNumbers}
+          isMergedAway={pos.isSelectedTableMergedAway}
+          mergedAwayOrders={pos.mergedAwayOrders}
+          mergedTargetTableNumber={pos.mergedTargetTableNumber}
+          onPayMerged={pos.handlePayMergedTarget}
+          mergedInGroups={pos.mergedInGroups}
+          onUnmergeTable={pos.handleUnmergeTable}
+          isUnmerging={pos.isUnmergingTable}
         />
       </div>
 
@@ -120,31 +183,43 @@ export default function PosPage() {
         hideHeader
       >
         <div className="h-full">
-          <CartPanel
-            disabled={pos.isCreating}
-            onSubmit={pos.handleSubmit}
-            onSubmitAndPay={pos.handleSubmitAndPay}
-            isSubmitting={pos.isCreating}
-            viewMode={pos.isViewMode}
-            activeOrders={pos.activeOrders}
-            openTakeaways={pos.openTakeaways}
-            onAddPesanan={pos.handleAddPesanan}
-            onCancelInput={pos.handleCancelInput}
-            onPayTable={pos.handlePayTable}
-            onPayTakeaway={pos.handlePayOrder}
-            onPayOrder={pos.handlePayOrder}
-            onDeleteItem={pos.handleDeleteItem}
-            onUpdateItemQty={pos.handleUpdateItemQty}
-            onUpdateItemNotes={pos.handleUpdateItemNotes}
-            onEditVariant={pos.handleEditVariant}
-            isDeleting={pos.isDeletingItem}
-            isUpdatingItem={pos.isUpdatingItem}
-            occupiedTables={pos.occupiedTableNumbers}
-          />
+        <CartPanel
+          disabled={pos.isCreating}
+          onSubmit={pos.handleSubmit}
+          onSubmitAndPay={pos.handleSubmitAndPay}
+          isSubmitting={pos.isCreating}
+          viewMode={pos.isViewMode}
+          activeOrders={pos.activeOrders}
+          tableOrders={pos.tableOrders}
+          tableLevelPartiallyPaid={pos.tableLevelPartiallyPaid}
+          openTakeaways={pos.openTakeaways}
+          onAddPesanan={pos.handleAddPesanan}
+          onCancelInput={pos.handleCancelInput}
+          onPayTable={pos.handlePayTable}
+          onPayTakeaway={pos.handlePayOrder}
+          onPayOrder={pos.handlePayOrder}
+          onDeleteItem={pos.handleDeleteItem}
+          onUpdateItemQty={pos.handleUpdateItemQty}
+          onUpdateItemNotes={pos.handleUpdateItemNotes}
+          onEditVariant={pos.handleEditVariant}
+          isDeleting={pos.isDeletingItem}
+          isUpdatingItem={pos.isUpdatingItem}
+          occupiedTables={pos.occupiedTableNumbers}
+          partialPaidTables={pos.partialPaidTableNumbers}
+          mergedAwayTables={pos.mergedAwayTableNumbers}
+          mergedTargetTables={pos.mergedTargetTableNumbers}
+          isMergedAway={pos.isSelectedTableMergedAway}
+          mergedAwayOrders={pos.mergedAwayOrders}
+          mergedTargetTableNumber={pos.mergedTargetTableNumber}
+          onPayMerged={pos.handlePayMergedTarget}
+          mergedInGroups={pos.mergedInGroups}
+          onUnmergeTable={pos.handleUnmergeTable}
+          isUnmerging={pos.isUnmergingTable}
+        />
         </div>
       </Sheet>
 
-      {/* REV 2.10: generic variant/paket picker modal */}
+      {/* Bagian pilih varian/paket, kalau picker menu terisi, PosPage render VariantPickerModal */}
       {pos.pickerMenu && (
         <VariantPickerModal
           menu={pos.pickerMenu}
@@ -153,7 +228,7 @@ export default function PosPage() {
         />
       )}
 
-      {/* REV 2.14: modal edit varian/paket item Pesanan terbuka (pre-filled). */}
+      {/* Bagian ubah varian/paket item pesanan yang sudah ada (terisi pilihan lamanya). */}
       {pos.variantEdit && (
         <VariantPickerModal
           menu={pos.variantEdit.menu}
@@ -164,18 +239,44 @@ export default function PosPage() {
         />
       )}
 
-      {/* REV 2.5: Payment modal - stateful. PosPage kirim transactionId target +
-          candidateSourceIds[] (kalau multi-Pesanan dineIn). PaymentModal handle
-          picker UI + merge+addPayment atomic. Empty candidates = single Tx mode. */}
+      {/* Bagian Pembayaran. PosPage mengirim pesanan yang dibayar + daftar pesanan
+          lain di meja yang bisa ikut digabung saat bayar (kosong = bayar satu pesanan saja). */}
+      {/* 
+          [usePaymentFlow → transactions.service.ts byId + addPayment + merge] 
+          Bagian Pembayaran
+          
+          pesanan yang dibayar:
+            SELECT * FROM transactions WHERE id = :txId;
+          Itemnya (+ nama menu):
+            SELECT ti.*, m.name AS menu_name
+            FROM transaction_items ti
+            JOIN menus m ON m.id = ti.menu_id
+            WHERE ti.transaction_id = :txId;
+          Pembayarannya (+ pencatat):
+            SELECT tp.*, u.name AS recorded_by
+            FROM transaction_payments tp
+            JOIN users u ON u.id = tp.recorded_by_id
+            WHERE tp.transaction_id = :txId;
+          Pilihan metode bayar aktif:
+            SELECT * FROM payment_methods WHERE is_active = 1 ORDER BY display_order;
+
+          saat konfirmasi bayar (bisa >1 baris untuk split tender):
+            INSERT INTO transaction_payments (transaction_id, method, bank, amount, cash_received, recorded_by_id, recorded_at)
+            VALUES (:txId, :method, :bank, :amount, :cash_received, :user_id, NOW());
+          Gabung meja:
+            UPDATE transactions SET merged_into_id = :induk WHERE id = :sumber;
+          */}
       {pos.paymentTransactionId !== null && (
         <PaymentModal
           transactionId={pos.paymentTransactionId}
           tableNumber={pos.paymentTableNumber}
           candidateSourceIds={pos.paymentCandidates}
+          allowCombine={pos.paymentAllowCombine}
           onClose={() => {
             pos.setPaymentTransactionId(null)
             pos.setPaymentTableNumber(null)
             pos.setPaymentCandidates([])
+            pos.setPaymentAllowCombine(false)
           }}
           onSuccess={pos.handlePaymentSuccess}
         />
@@ -184,7 +285,7 @@ export default function PosPage() {
   )
 }
 
-// REV 2.3 shift-decoupling: gate render 3-case per jumlah shift aktif × role.
+// Penjaga shift: menampilkan layar yang sesuai menurut jumlah shift aktif + peran.
 function ShiftGate({
   activeShifts,
   role,

@@ -1,13 +1,18 @@
-// Satu-satunya pintu akses stok di POS.
+// Satu-satunya pintu akses stok di halaman Kasir (POS).
 //
-// Hook ini baca daftar stok (termasuk SKU tersembunyi) + isi cart SEKALI, lalu
-// menyediakan 3 fungsi siap pakai. Komponen POS (MenuGrid, CartPanel, picker varian,
-// dan controller usePosData) cukup memanggil useStock() — tidak query stok / baca cart
-// sendiri-sendiri lagi.
+// "SKU" = satu jenis stok/bahan yang dihitung (mis. "Ayam potong", "Teh celup").
+// Satu menu bisa memakai beberapa SKU (lewat varian/paket).
 //
-// lib/stock.ts TETAP berisi math murni. useStock cuma yang mengambil data lalu
-// memanggil math itu (analogi Laravel: stock.ts = Service murni, useStock = yang
-// mengambil data lalu memanggil Service).
+// Hook ini membaca daftar stok (termasuk SKU yang disembunyikan dari kasir) + isi
+// keranjang SEKALI, lalu menyediakan 4 fungsi siap pakai. Komponen POS (MenuGrid,
+// CartPanel, jendela varian, dan otak halaman usePosData) cukup memanggil useStock()
+// — tidak perlu mengambil data stok / membaca keranjang sendiri-sendiri.
+//
+// Pembagian tugas: lib/stock.ts = hitungan murni (cuma main angka). useStock = yang
+// mengambil data lalu memanggil hitungan itu. (Analogi Laravel: stock.ts seperti
+// Service, useStock yang menyiapkan datanya.)
+
+// useStock membungkusnya jadi satu component: MenuGrid, CartPanel, dan usePosData baca stok dari sumber yang sama dan konsisten.
 
 import { useQuery } from '@tanstack/react-query'
 import { menuService } from '@/services/menuService'
@@ -22,18 +27,20 @@ import {
 import type { Menu } from '@/types'
 
 export function useStock() {
-  // Daftar stok lengkap (termasuk SKU tersembunyi yang ditarget paket/varian).
-  // Dipanggil di banyak komponen pun tetap 1 request, karena React Query
-  // menyatukan berdasarkan queryKey yang sama.
-  const { data: stockReferenceMenus = [] } = useQuery({
+  // Daftar stok lengkap (termasuk SKU tersembunyi yang dipakai paket/varian).
+  // Dipanggil di banyak komponen pun tetap jadi 1 permintaan ke server, karena
+  // React Query menggabungkannya (kunci cache-nya sama).
+  const { 
+    data: stockReferenceMenus = [] 
+  } = 
+  useQuery({
     queryKey: queryKeys.menusStockReference,
     queryFn: () => {
-      return menuService.list(
-        {
-          activeOnly: true, 
-          includeStock: true, 
-          includeHidden: true 
-        })
+      return menuService.list({
+        activeOnly: true,
+        includeStock: true,
+        includeHidden: true,
+      })
     },
   })
 
@@ -56,6 +63,8 @@ export function useStock() {
       return null
     }
     const reservedQuantity = reservedByMenu[menuId] ?? 0
+    // memanggil function stockRemaining untuk mengurangi 
+    // sisa stok setelah yang sudah dipesan di keranjang
     const remaining = stockRemaining(menu, reservedQuantity)
     if (remaining === null) {
       return null
