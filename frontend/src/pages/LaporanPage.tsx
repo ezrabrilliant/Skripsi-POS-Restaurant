@@ -1,8 +1,8 @@
-// LaporanPage REV 2.14 - halaman laporan owner (eks-OwnerDashboard ber-tab).
-// 4 tab: Ringkasan / Menu / Tren / Kasir + PeriodControl (preset + custom range).
-// Tab aktif di-sync ke query string ?tab= supaya tombol "Lihat Semua →" di beranda
-// bisa deep-link langsung ke tab yang sesuai. Tiap tab lazy-mount + fetch sendiri.
-// Owner-only (gate di App.tsx RoleRoute).
+// Halaman Laporan pemilik. 4 tab: Ringkasan / Menu / Tren / Kasir, plus pemilih
+// periode. Tab yang aktif disimpan di alamat (?tab=) supaya tombol "Lihat Semua →"
+// di beranda bisa langsung membuka tab yang sesuai. Khusus pemilik.
+//
+// Query analitik tiap tab (agregat omzet/menu/tren/kasir): docs/penjelasan-kode/QUERY-DATABASE.md
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { LayoutDashboard, UtensilsCrossed, TrendingUp, Users } from 'lucide-react'

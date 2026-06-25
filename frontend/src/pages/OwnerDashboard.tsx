@@ -1,10 +1,11 @@
-// OwnerDashboard REV 2.14 - beranda owner RINGKAS (preview).
-// Bukan lagi halaman laporan ber-tab (itu dipindah ke /laporan). Beranda kini
-// menampilkan 4 section preview ringkas (Ringkasan / Menu / Tren / Kasir), masing-masing
-// dengan tombol "Lihat Semua →" yang deep-link ke /laporan pada tab terkait.
-// Tiap section me-render komponen tab yang sama dalam mode `preview` (single source
-// of truth, tanpa duplikasi fetch). Periode beranda TETAP "Minggu Ini" (7 hari) -
-// filter periode lengkap ada di /laporan.
+// Beranda pemilik — ringkasan singkat. Laporan lengkap ada di halaman Laporan.
+// Menampilkan 4 bagian pratinjau (Ringkasan / Menu / Tren / Kasir), masing-masing
+// dengan tombol "Lihat Semua →" ke halaman Laporan pada tab terkait. Tiap bagian
+// memakai komponen tab yang sama dalam mode ringkas. Periodenya tetap "Minggu Ini"
+// (7 hari); pilihan periode lengkap ada di halaman Laporan.
+//
+// Query DB: lewat RingkasanTab/MenuPerformanceTab (getOwnerReport dll — lihat komentar di
+// sana). Detail: docs/penjelasan-kode/QUERY-DATABASE.md
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'

@@ -1,7 +1,8 @@
-// PaymentMethodsPage - REV 2.6 owner-only config metode pembayaran + bank.
-// 2 tab di 1 page (segmented Tabs primitive) - konsisten dengan StockPage pattern.
-// Akses: owner only (gate di RoleRoute). Cashier konsumsi PaymentModal /menu-only
-// via paymentMethodService.list() yang tetap public-auth.
+// Halaman Pengaturan metode pembayaran + bank. Khusus pemilik.
+// Beberapa tab dalam satu halaman. Kasir tidak membuka halaman ini, tapi tetap
+// memakai daftar metodenya di jendela Pembayaran.
+//
+// Query DB tiap bagian (detail lengkap, termasuk CRUD tiap tab): docs/penjelasan-kode/QUERY-DATABASE.md
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -21,11 +22,14 @@ export default function PaymentMethodsPage() {
   const [tab, setTab] = useState<Tab>('methods')
 
   // Owner liat semua (termasuk inactive) supaya bisa reactivate.
+  // [paymentMethod.service.ts list]  SELECT * FROM payment_methods ORDER BY display_order;
+  //   + bank tiap metode: payment_method_banks JOIN banks
   const methodsQuery = useQuery({
     queryKey: ['paymentMethods', 'admin'],
     queryFn: () => paymentMethodService.list(true),
   })
 
+  // [bank.service.ts list]  SELECT * FROM banks ORDER BY name ASC;
   const banksQuery = useQuery({
     queryKey: ['banks', 'admin'],
     queryFn: () => bankService.list(true),
@@ -50,6 +54,8 @@ export default function PaymentMethodsPage() {
         }}
       />
 
+      {/* Tab Pajak/Jam Shift/Identitas menulis ke app_settings (baris id=1); tab Metode/Bank
+          = CRUD payment_methods/banks (+ junction payment_method_banks). Detail: QUERY-DATABASE.md */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {tab === 'methods' && (
           <PaymentMethodsTab

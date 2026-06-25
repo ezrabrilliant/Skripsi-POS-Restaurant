@@ -1,621 +1,367 @@
-// SettlementPage - REV 2.6 dinamis per payment_method.code (drop 6-bucket hardcoded).
-// 4 mode:
-//   1. Tidak ada shift active → CTA balik ke /dashboard.
-//   2. Shift active belum closed → reminder tutup shift dulu (pakai useMutation).
-//   3. Shift closed + belum ada settlement → preview + blind count form dinamis.
-//   4. Sudah ada settlement → display detail + button review (owner only).
+// Halaman "Tutup Kasir" — sekarang berpusat pada RIWAYAT tutup kasir, bukan lagi form.
+// Bagian utamanya = daftar setoran yang sudah pernah dilakukan (klik baris → rincian
+// uang + bank seperti tampilan setelah selesai tutup kasir). Aksi tutup kasir-nya
+// sendiri pindah ke tombol "Tutup Kasir" di pojok kanan yang membuka modal.
+//
+// Filter meniru halaman Riwayat Transaksi: chip cepat (Hari Ini/1 Minggu/1 Bulan/3 Bulan)
+// + tanggal Dari–Sampai + dropdown Status. Daftar disaring di sisi frontend (jumlah
+// setoran kecil, ~1 per hari) lewat lib/settlementHistory.
+//
+// Query DB tiap bagian (detail lengkap): docs/penjelasan-kode/QUERY-DATABASE.md
 
-import { useEffect, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
-import type { AxiosError } from 'axios'
-import { Calculator, CheckCircle, AlertCircle, Wallet } from 'lucide-react'
-import { shiftService } from '@/services/shiftService'
-import { pickShiftToSettle } from '@/services/shiftFocus'
-import { settlementService, type CreateSettlementPayload } from '@/services/settlementService'
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ChevronRight, ChevronDown, Filter, Wallet, Plus, Pencil, CheckCircle } from 'lucide-react'
+import { settlementService } from '@/services/settlementService'
+import { filterSettlements } from '@/lib/settlementHistory'
+import { templateRange, DATE_RANGE_TEMPLATES, type DateRangeTemplateKey } from '@/lib/dateRange'
+import type { Settlement, SettlementStatus } from '@/types'
+import { formatCurrency, formatDate, cn } from '@/lib/utils'
+import {
+  Button,
+  IconButton,
+  Combobox,
+  Input,
+  Badge,
+  Skeleton,
+  EmptyState,
+  Sheet,
+  Page,
+  type ComboboxOption,
+} from '@/design-system/primitives'
+import { useIsMobile } from '@/design-system/hooks/useMediaQuery'
+import CloseKasirModal from '@/components/shifts/CloseKasirModal'
+import SettlementDetail from '@/components/shifts/SettlementDetail'
+import ReviewSettlementModal from '@/components/shifts/ReviewSettlementModal'
+import EditSettlementModal from '@/components/shifts/EditSettlementModal'
 import { useAuthStore } from '@/stores/authStore'
-import type { SettlementPreview, Settlement } from '@/types'
-import { formatCurrency, cn, formatShiftDate } from '@/lib/utils'
-import { settlementExpected } from '@/lib/settlementMath'
-import { Button, Badge, Skeleton, Checkbox, Page } from '@/design-system/primitives'
-import { useToast } from '@/design-system/hooks/useToast'
-import { useConfirm } from '@/design-system/hooks/useConfirm'
-import CloseShiftBlockedModal, {
-  type OpenOrdersGroup,
-} from '@/components/shifts/CloseShiftBlockedModal'
+
+const STATUS_OPTIONS: ComboboxOption[] = [
+  { value: 'all', label: 'Semua status' },
+  { value: 'submitted', label: 'Disetor' },
+  { value: 'reviewed', label: 'Direview' },
+]
 
 export default function SettlementPage() {
+  const isMobile = useIsMobile()
   const { user } = useAuthStore()
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const toast = useToast()
-  const confirm = useConfirm()
-
   const isOwner = user?.role === 'owner'
 
-  // Sumber utama = shift open system-wide (key dipakai bersama POS gate &
-  // panel Dashboard → tak bisa kontradiksi). Owner pun melihat shift kasir yang
-  // masih terbuka di sini, bukan "Belum ada shift".
-  const { data: activeShifts = [], isLoading: activeLoading } = useQuery({
-    queryKey: ['shifts', 'active'],
-    queryFn: () => shiftService.getActiveShifts(),
+  // Default = 1 bulan terakhir supaya halaman riwayat langsung ada isinya.
+  const defaultRange = templateRange('month')
+  const [fromDate, setFromDate] = useState(defaultRange.from)
+  const [toDate, setToDate] = useState(defaultRange.to)
+  const [filterStatus, setFilterStatus] = useState<SettlementStatus | 'all'>('all')
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false)
+  const [closeModalOpen, setCloseModalOpen] = useState(false)
+  // Setoran yang sedang ditinjau / diedit owner (null = modal tertutup).
+  const [reviewTarget, setReviewTarget] = useState<Settlement | null>(null)
+  const [editTarget, setEditTarget] = useState<Settlement | null>(null)
+  // Baris riwayat yang sedang dibuka (boleh lebih dari satu sekaligus).
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set())
+
+  const toggleExpanded = (id: number) =>
+    setExpandedIds((previousIds) => {
+      const nextIds = new Set(previousIds)
+      if (nextIds.has(id)) {
+        nextIds.delete(id)
+      } else {
+        nextIds.add(id)
+      }
+      return nextIds
+    })
+
+  // Ambil SEMUA setoran (backend kirim detail lengkap), lalu saring di sini.
+  // [settlements.service.ts listSettlements]  (rincian per bank dihitung runtime → QUERY-DATABASE.md)
+  //   SELECT s.*, c.name AS cashier_name, r.name AS reviewer_name
+  //   FROM settlements s
+  //   JOIN users c ON c.id = s.cashier_id            -- kasir penutup
+  //   LEFT JOIN users r ON r.id = s.reviewer_id       -- owner reviewer (boleh NULL)
+  //   ORDER BY s.date DESC, s.submitted_at DESC;
+  //   -- rincian per metode (uang fisik 'counted' vs sistem 'system') untuk selisih:
+  //   SELECT * FROM settlement_method_counts WHERE settlement_id = :id;
+  const { data: settlements = [], isLoading } = useQuery({
+    queryKey: ['settlements', 'list'],
+    queryFn: () => settlementService.list({}),
+    // Setelah tutup kasir lewat modal, daftar harus ikut ter-update → paksa muat ulang.
     refetchOnMount: 'always',
   })
 
-  // Fallback (tak ada shift open) untuk menyetor hari yang sudah closed: owner
-  // lihat shift terakhir se-sistem, kasir lihat shift miliknya sendiri.
-  const { data: recentShifts = [], isLoading: recentLoading } = useQuery({
-    queryKey: ['shifts', 'recent', isOwner ? 'system' : user?.id],
-    queryFn: () => shiftService.listShifts(isOwner ? {} : { cashierId: user?.id }),
-    enabled: !!user,
-  })
+  const visibleSettlements = useMemo(
+    () =>
+      filterSettlements(settlements, {
+        fromDate,
+        toDate,
+        status: filterStatus,
+      }),
+    [settlements, fromDate, toDate, filterStatus],
+  )
 
-  const shiftsLoading = activeLoading || recentLoading
-  const targetShift = pickShiftToSettle(activeShifts, recentShifts)
-
-  const [blockedGroups, setBlockedGroups] = useState<OpenOrdersGroup[] | null>(null)
-
-  const closeShiftMutation = useMutation({
-    mutationFn: (id: number) => shiftService.closeShift(id, 'final'),
-    onSuccess: () => {
-      toast.success('Shift ditutup')
-      queryClient.invalidateQueries({ queryKey: ['shifts'] })
-    },
-    onError: (error: AxiosError<{ data?: { openOrders?: OpenOrdersGroup[] } }>) => {
-      const groups = error.response?.data?.data?.openOrders
-      if (error.response?.status === 409 && groups?.length) {
-        setBlockedGroups(groups)
-      } else {
-        toast.error((error as Error).message)
-      }
-    },
-  })
-
-  const handleCloseShift = async () => {
-    if (!targetShift) return
-    const confirmed = await confirm({
-      title: `Tutup shift ${targetShift.type ?? ''}${
-        targetShift.cashierName ? ` milik ${targetShift.cashierName}` : ''
-      }?`,
-      description: 'Setelah ditutup tidak bisa terima transaksi baru. Lanjut ke settlement.',
-      confirmText: 'Ya, Tutup',
-      tone: 'danger',
-    })
-    if (!confirmed) {
-      return
-    }
-    closeShiftMutation.mutate(targetShift.id)
+  const applyTemplate = (key: DateRangeTemplateKey) => {
+    const range = templateRange(key)
+    setFromDate(range.from)
+    setToDate(range.to)
   }
+
+  // Template mana yang persis cocok dengan rentang aktif (untuk menandai chip).
+  const activeTemplate =
+    DATE_RANGE_TEMPLATES.find((template) => {
+      const range = templateRange(template.key)
+      return range.from === fromDate && range.to === toDate
+    })?.key ?? null
+
+  // Hitung filter aktif (selain default 1 bulan) untuk angka di tombol Filter mobile.
+  const isDefaultRange = activeTemplate === 'month'
+  const activeFilterCount =
+    (filterStatus !== 'all' ? 1 : 0) + (!isDefaultRange ? 1 : 0)
+
+  const resetFilter = () => {
+    const range = templateRange('month')
+    setFromDate(range.from)
+    setToDate(range.to)
+    setFilterStatus('all')
+  }
+
+  const filterContent = (
+    <div className="space-y-3">
+      {/* Chip rentang cepat */}
+      <div className="flex flex-wrap gap-2">
+        {DATE_RANGE_TEMPLATES.map((template) => (
+          <Button
+            key={template.key}
+            variant={activeTemplate === template.key ? 'primary' : 'outline'}
+            size="sm"
+            onClick={() => applyTemplate(template.key)}
+          >
+            {template.label}
+          </Button>
+        ))}
+      </div>
+      {/* Rentang manual + status */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Input
+          label="Dari"
+          type="date"
+          value={fromDate}
+          max={toDate}
+          onChange={(event) => setFromDate(event.target.value)}
+        />
+        <Input
+          label="Sampai"
+          type="date"
+          value={toDate}
+          min={fromDate}
+          onChange={(event) => setToDate(event.target.value)}
+        />
+        <Combobox
+          label="Status"
+          value={filterStatus}
+          onValueChange={(value) => setFilterStatus(value as SettlementStatus | 'all')}
+          options={STATUS_OPTIONS}
+          searchPlaceholder="Cari status..."
+        />
+      </div>
+    </div>
+  )
 
   return (
     <Page
-      title="Settlement Shift"
-      subtitle="Rekap akhir shift · dinamis per metode pembayaran"
+      title="Tutup Kasir"
+      subtitle={`${visibleSettlements.length} riwayat setoran`}
+      actions={
+        <div className="flex items-center gap-2">
+          {isMobile && (
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<Filter className="w-4 h-4" />}
+              onClick={() => setFilterSheetOpen(true)}
+            >
+              Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => setCloseModalOpen(true)}
+          >
+            Tutup Kasir
+          </Button>
+        </div>
+      }
     >
-      <div className="max-w-3xl mx-auto space-y-3">
-        {shiftsLoading && <Skeleton className="h-48" />}
+      {/* Filter desktop tampil langsung */}
+      {!isMobile && (
+        <div className="bg-white rounded-xl p-3 border border-neutral-200/60">
+          {filterContent}
+        </div>
+      )}
 
-        {!shiftsLoading && !targetShift && (
-          <EmptyStateCard
-            icon={Wallet}
-            tone="neutral"
-            title="Tidak ada shift untuk disetor"
-            message="Belum ada shift yang dibuka. Buka kasir dulu di Dashboard."
-            actionLabel="Ke Dashboard"
-            onAction={() => navigate('/dashboard')}
-          />
-        )}
+      {/* Daftar riwayat */}
+      {isLoading ? (
+        <Skeleton className="h-64" />
+      ) : visibleSettlements.length === 0 ? (
+        <EmptyState
+          icon={<Wallet />}
+          title="Belum ada riwayat setoran"
+          description="Setoran muncul di sini setelah tutup kasir. Tekan 'Tutup Kasir' untuk mulai."
+        />
+      ) : (
+        <div className="bg-white rounded-xl divide-y divide-neutral-100 border border-neutral-200/60 overflow-hidden">
+          {visibleSettlements.map((settlement) => (
+            <SettlementRow
+              key={settlement.id}
+              settlement={settlement}
+              expanded={expandedIds.has(settlement.id)}
+              onToggle={() => toggleExpanded(settlement.id)}
+              isOwner={isOwner}
+              onReview={() => setReviewTarget(settlement)}
+              onEdit={() => setEditTarget(settlement)}
+            />
+          ))}
+        </div>
+      )}
 
-        {!shiftsLoading && targetShift && !targetShift.closedAt && (
-          <EmptyStateCard
-            icon={AlertCircle}
-            tone="warning"
-            title={
-              targetShift.isOverdue
-                ? `Shift ${formatShiftDate(targetShift.date)} · kasir ${targetShift.cashierName ?? '-'} belum ditutup`
-                : `Shift ${targetShift.type ?? ''} masih aktif`
-            }
-            message={
-              targetShift.isOverdue
-                ? 'Tuntaskan semua pesanan yang belum dibayar, lalu tutup & setor shift ini sebelum mulai hari baru.'
-                : 'Tutup shift dulu sebelum settlement.'
-            }
-            actionLabel="Tutup Shift"
-            onAction={handleCloseShift}
-            actionLoading={closeShiftMutation.isPending}
-          />
-        )}
+      {/* Filter Sheet untuk mobile */}
+      <Sheet
+        open={filterSheetOpen}
+        onOpenChange={setFilterSheetOpen}
+        title="Filter Riwayat"
+        description="Sesuaikan rentang tanggal & status."
+      >
+        <div className="px-4 py-3 space-y-3">
+          {filterContent}
+          <div className="flex gap-2 pt-2">
+            <Button variant="outline" size="md" fullWidth onClick={resetFilter}>
+              Reset
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              fullWidth
+              onClick={() => setFilterSheetOpen(false)}
+            >
+              Terapkan
+            </Button>
+          </div>
+        </div>
+      </Sheet>
 
-        {!shiftsLoading && targetShift && targetShift.closedAt && (
-          <SettlementFlow businessDate={targetShift.date} />
-        )}
+      {/* Modal aksi tutup kasir.
+          [createSettlement] UPDATE shifts (tutup) → INSERT settlements → INSERT settlement_method_counts.  detail: QUERY-DATABASE.md */}
+      <CloseKasirModal open={closeModalOpen} onClose={() => setCloseModalOpen(false)} />
 
-        {blockedGroups && (
-          <CloseShiftBlockedModal
-            groups={blockedGroups}
-            shiftDate={targetShift?.date}
-            onClose={() => setBlockedGroups(null)}
-          />
-        )}
-      </div>
+      {/* Aksi owner pada setoran yang sudah ada: review (lihat rincian dulu) & edit. */}
+      {/* [reviewSettlement] UPDATE settlements SET status='reviewed', reviewer_id, reviewed_at WHERE id=:id */}
+      <ReviewSettlementModal settlement={reviewTarget} onClose={() => setReviewTarget(null)} />
+      {/* [updateSettlementCounts] UPDATE settlement_method_counts SET counted ... + tandai reviewed.  detail: QUERY-DATABASE.md */}
+      <EditSettlementModal settlement={editTarget} onClose={() => setEditTarget(null)} />
     </Page>
   )
 }
 
-function SettlementFlow({ businessDate }: { businessDate: string }) {
-  const { user } = useAuthStore()
-  const queryClient = useQueryClient()
-  const toast = useToast()
-
-  const { data: preview, isLoading } = useQuery({
-    queryKey: ['settlements', 'preview', businessDate],
-    queryFn: () => settlementService.preview(businessDate),
-    // FIX: preview dihitung server-side dari transaksi paid di shift ini, tapi key
-    // ['settlements','preview',*] TIDAK pernah di-invalidate oleh pembayaran/void.
-    // Tanpa 'always', buka Settlement → ke POS bayar → balik dalam 5 menit menyajikan
-    // preview basi (total + variance salah). 'always' memaksa refetch tiap buka halaman.
-    refetchOnMount: 'always',
-  })
-
-  const { data: existingSettlement } = useQuery({
-    queryKey: ['settlement', 'byId', preview?.existingSettlementId],
-    queryFn: () => settlementService.byId(preview!.existingSettlementId!),
-    enabled: !!preview?.existingSettlementId,
-  })
-
-  const reviewMutation = useMutation({
-    mutationFn: (id: number) => settlementService.review(id),
-    onSuccess: () => {
-      toast.success('Settlement di-review')
-      queryClient.invalidateQueries({ queryKey: ['settlement'] })
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  if (isLoading || !preview) {
-    return <Skeleton className="h-96" />
-  }
-
-  if (existingSettlement) {
-    return (
-      <SettlementDetailView
-        settlement={existingSettlement}
-        canReview={user?.role === 'owner' && existingSettlement.status === 'submitted'}
-        onReview={() => reviewMutation.mutate(existingSettlement.id)}
-        isReviewing={reviewMutation.isPending}
-      />
-    )
-  }
-
-  return <BlindCountForm preview={preview} />
-}
-
-function BlindCountForm({ preview }: { preview: SettlementPreview }) {
-  const queryClient = useQueryClient()
-  const toast = useToast()
-  // REV 2.6: counts dinamis per payment_method.code (drop 6-field hardcoded).
-  const [counts, setCounts] = useState<Record<string, number>>({})
-  const [countsInitialized, setCountsInitialized] = useState(false)
-  const [useSystemAsActual, setUseSystemAsActual] = useState(false)
-
-  // Initialize counts dari methods yang muncul di preview.system (sekali saja).
-  useEffect(() => {
-    if (!countsInitialized && preview.system.length > 0) {
-      const initialCounts: Record<string, number> = {}
-      for (const method of preview.system) {
-        initialCounts[method.paymentMethodCode] = 0
-      }
-      setCounts(initialCounts)
-      setCountsInitialized(true)
-    }
-  }, [preview.system, countsInitialized])
-
-  // Auto-isi dari sistem: isi Fisik = Ekspektasi tiap metode. Untuk tunai, ekspektasi
-  // = penjualan cash + modal awal, jadi laci dianggap pas (selisih 0) — bukan cuma
-  // penjualan. Pakai settlementExpected yang sama dengan kolom Ekspektasi di layar.
-  useEffect(() => {
-    if (useSystemAsActual) {
-      const nextCounts: Record<string, number> = {}
-      for (const method of preview.system) {
-        nextCounts[method.paymentMethodCode] = settlementExpected(
-          method.paymentMethodCode,
-          method.total,
-          preview.openingCashTotal,
-        )
-      }
-      setCounts(nextCounts)
-    }
-  }, [useSystemAsActual, preview.system, preview.openingCashTotal])
-
-  const submit = useMutation({
-    mutationFn: (payload: CreateSettlementPayload) => settlementService.create(payload),
-    onSuccess: () => {
-      toast.success('Settlement berhasil disubmit')
-      queryClient.invalidateQueries({ queryKey: ['settlements'] })
-      queryClient.invalidateQueries({ queryKey: ['settlement'] })
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleSubmit = () => {
-    submit.mutate({
-      date: preview.date,
-      counts,
-    })
-  }
-
-  const totalActual = preview.system.reduce(
-    (sum, method) => sum + (counts[method.paymentMethodCode] ?? 0),
-    0,
-  )
-  const totalExpected = preview.system.reduce(
-    (sum, method) => sum + settlementExpected(method.paymentMethodCode, method.total, preview.openingCashTotal),
-    0,
-  )
-  const totalVariance = totalActual - totalExpected
-  const hasAnyCount = preview.system.some((method) => (counts[method.paymentMethodCode] ?? 0) > 0)
-
-  return (
-    <div className="space-y-3">
-      {/* Shift summary header */}
-      <div className="bg-white rounded-xl p-4 sm:p-5 border border-neutral-200/60">
-        <div className="flex items-center gap-2 mb-3">
-          <div className="w-10 h-10 bg-primary-50 text-primary-700 rounded-lg flex items-center justify-center">
-            <Calculator className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-title font-semibold text-neutral-900">
-              Shift {preview.shiftType}
-            </h2>
-            <p className="text-caption text-neutral-500">
-              {preview.date} · {preview.cashierName}
-            </p>
-            <p className="text-caption text-neutral-500">
-              Modal awal hari ini: {formatCurrency(preview.openingCashTotal)}
-            </p>
-          </div>
-        </div>
-        <div className="bg-primary-50/50 border border-primary-100 rounded-lg p-3">
-          <p className="text-caption text-neutral-600">Total sistem</p>
-          <p className="text-headline font-semibold text-primary-800 tabular-nums">
-            {formatCurrency(preview.totalSystem)}
-          </p>
-        </div>
-      </div>
-
-      {/* Form */}
-      <div className="bg-white rounded-xl p-4 sm:p-5 border border-neutral-200/60 space-y-3">
-        {preview.system.length === 0 ? (
-          <div className="text-center py-6">
-            <p className="text-body-sm text-neutral-600">
-              Belum ada transaksi paid di shift ini. Settlement tetap bisa disubmit
-              dengan total Rp 0.
-            </p>
-          </div>
-        ) : (
-          <>
-            <div className="bg-neutral-50 p-3 rounded-lg">
-              <Checkbox
-                label={<span className="font-medium">Auto-isi dari sistem</span>}
-                description="Otomoatis isi dari total sistem."
-                checked={useSystemAsActual}
-                onCheckedChange={setUseSystemAsActual}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="grid grid-cols-12 gap-2 text-label text-neutral-500 px-1">
-                <span className="col-span-4">Metode</span>
-                <span className="col-span-4 text-right">Ekspektasi</span>
-                <span className="col-span-4 text-right">Fisik</span>
-              </div>
-              {preview.system.map((method) => {
-                const expectedValue = settlementExpected(
-                  method.paymentMethodCode,
-                  method.total,
-                  preview.openingCashTotal,
-                )
-                const isCash = method.paymentMethodCode === 'cash'
-                const actualValue = counts[method.paymentMethodCode] ?? 0
-                const difference = actualValue - expectedValue
-                return (
-                  <div
-                    key={method.paymentMethodCode}
-                    className="grid grid-cols-12 gap-2 items-center py-1.5 border-b border-neutral-100 last:border-0"
-                  >
-                    <span className="col-span-4 text-body-sm font-medium text-neutral-800 flex items-center gap-2 min-w-0">
-                      <span
-                        className="h-3 w-3 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: method.colorHex }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{method.methodLabel}</span>
-                    </span>
-                    <span className="col-span-4 text-right text-body-sm text-neutral-600 tabular-nums">
-                      {formatCurrency(expectedValue)}
-                      {isCash && preview.openingCashTotal > 0 && (
-                        <span className="block text-caption text-neutral-400">
-                          {formatCurrency(method.total)} jual + {formatCurrency(preview.openingCashTotal)} modal
-                        </span>
-                      )}
-                    </span>
-                    <input
-                      type="number"
-                      value={counts[method.paymentMethodCode] || ''}
-                      onChange={(event) =>
-                        setCounts((previousCounts) => ({
-                          ...previousCounts,
-                          [method.paymentMethodCode]: Number(event.target.value) || 0,
-                        }))
-                      }
-                      min={0}
-                      step={1000}
-                      disabled={useSystemAsActual}
-                      placeholder="0"
-                      className={cn(
-                        'col-span-4 px-2 py-2 border border-neutral-300 rounded-md text-right text-body-sm tabular-nums',
-                        'focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500',
-                        'disabled:bg-neutral-50 disabled:cursor-not-allowed',
-                        difference !== 0 &&
-                          actualValue > 0 &&
-                          (difference > 0 ? 'border-primary-300' : 'border-danger-300'),
-                      )}
-                    />
-                  </div>
-                )
-              })}
-            </div>
-
-            {/* Live variance preview */}
-            {hasAnyCount && (
-              <div
-                className={cn(
-                  'mt-3 p-3 rounded-lg flex items-center justify-between',
-                  totalVariance === 0 && 'bg-success-50 text-success-800',
-                  totalVariance > 0 && 'bg-primary-50 text-primary-800',
-                  totalVariance < 0 && 'bg-danger-50 text-danger-800',
-                )}
-              >
-                <span className="text-body-sm font-medium">Selisih total</span>
-                <span className="text-body font-semibold tabular-nums">
-                  {totalVariance >= 0 ? '+' : ''}
-                  {formatCurrency(totalVariance)}
-                </span>
-              </div>
-            )}
-
-            {preview.bankBreakdown.length > 0 && (
-              <div className="mt-3 pt-3 border-t border-neutral-100">
-                <p className="text-label text-neutral-600 mb-2">Breakdown per Bank</p>
-                <ul className="space-y-1">
-                  {preview.bankBreakdown.map((bank, index) => (
-                    <li
-                      key={index}
-                      className="flex justify-between text-body-sm text-neutral-700 tabular-nums"
-                    >
-                      <span>
-                        <Badge tone="info" variant="soft" size="sm">
-                          {bank.method.toUpperCase()}
-                        </Badge>
-                        <span className="ml-2 font-medium">{bank.bank}</span>
-                      </span>
-                      <span>{formatCurrency(bank.total)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </>
-        )}
-
-        <Button
-          variant="primary"
-          size="lg"
-          fullWidth
-          onClick={handleSubmit}
-          loading={submit.isPending}
-        >
-          Submit Settlement
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-function SettlementDetailView({
+// Satu baris riwayat setoran. Header ringkas; klik → buka rincian (SettlementDetail).
+function SettlementRow({
   settlement,
-  canReview,
+  expanded,
+  onToggle,
+  isOwner,
   onReview,
-  isReviewing,
+  onEdit,
 }: {
   settlement: Settlement
-  canReview: boolean
+  expanded: boolean
+  onToggle: () => void
+  isOwner: boolean
   onReview: () => void
-  isReviewing: boolean
+  onEdit: () => void
 }) {
-  const totalDiff = settlement.totalVariance
+  const variance = settlement.totalVariance
   const isReviewed = settlement.status === 'reviewed'
 
   return (
-    <div className="bg-white rounded-xl p-4 sm:p-5 border border-neutral-200/60 space-y-4">
-      <div className="flex items-center gap-2">
-        <CheckCircle
-          className={cn('w-5 h-5', isReviewed ? 'text-success-600' : 'text-warning-600')}
-        />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-title font-semibold text-neutral-900">
-            Settlement #{settlement.id}
-          </h2>
-          <p className="text-caption text-neutral-500">
-            {settlement.date} · {settlement.cashierName}
-          </p>
-        </div>
-        <Badge tone={isReviewed ? 'success' : 'warning'} size="md">
-          {settlement.status}
-        </Badge>
-      </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-body-sm tabular-nums">
-          <thead>
-            <tr className="text-label text-neutral-500 border-b border-neutral-200">
-              <th className="text-left py-2">Metode</th>
-              <th className="text-right py-2">Ekspektasi</th>
-              <th className="text-right py-2">Fisik</th>
-              <th className="text-right py-2">Selisih</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-neutral-100">
-            {settlement.methodCounts.length === 0 && (
-              <tr>
-                <td colSpan={4} className="py-4 text-center text-neutral-500">
-                  Tidak ada metode pembayaran tercatat.
-                </td>
-              </tr>
-            )}
-            {settlement.methodCounts.map((methodCount) => {
-              const expectedValue = methodCount.expected
-              const countedValue = methodCount.counted
-              const difference = methodCount.variance
-              const isCash = methodCount.paymentMethodCode === 'cash'
-              const cashModal = settlement.openingCashTotal
-              return (
-                <tr key={methodCount.paymentMethodCode}>
-                  <td className="py-2 font-medium text-neutral-800">
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="h-3 w-3 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: methodCount.colorHex }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{methodCount.methodLabel}</span>
-                    </span>
-                  </td>
-                  <td className="py-2 text-right text-neutral-600">
-                    {formatCurrency(expectedValue)}
-                    {isCash && cashModal > 0 && (
-                      <span className="block text-caption text-neutral-400">
-                        {formatCurrency(methodCount.system)} jual + {formatCurrency(cashModal)} modal
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 text-right text-neutral-900 font-medium">
-                    {formatCurrency(countedValue)}
-                  </td>
-                  <td
-                    className={cn(
-                      'py-2 text-right font-medium',
-                      difference === 0 && 'text-neutral-400',
-                      difference > 0 && 'text-primary-700',
-                      difference < 0 && 'text-danger-700',
-                    )}
-                  >
-                    {difference > 0 ? '+' : ''}
-                    {formatCurrency(difference)}
-                  </td>
-                </tr>
-              )
-            })}
-            <tr className="bg-neutral-50 font-semibold border-t-2 border-neutral-300">
-              <td className="py-2.5 text-neutral-900">TOTAL</td>
-              <td className="py-2.5 text-right text-neutral-700">
-                {formatCurrency(settlement.totalExpected)}
-              </td>
-              <td className="py-2.5 text-right text-neutral-900">
-                {formatCurrency(settlement.totalCounted)}
-              </td>
-              <td
-                className={cn(
-                  'py-2.5 text-right',
-                  totalDiff === 0 && 'text-success-700',
-                  totalDiff > 0 && 'text-primary-700',
-                  totalDiff < 0 && 'text-danger-700',
-                )}
-              >
-                {totalDiff > 0 ? '+' : ''}
-                {formatCurrency(totalDiff)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      {settlement.bankBreakdown.length > 0 && (
-        <div>
-          <p className="text-label text-neutral-600 mb-2">Breakdown per Bank</p>
-          <ul className="divide-y divide-neutral-100">
-            {settlement.bankBreakdown.map((bank, index) => (
-              <li
-                key={index}
-                className="flex justify-between text-body-sm text-neutral-700 py-2 tabular-nums"
-              >
-                <span>
-                  <Badge tone="info" variant="soft" size="sm">
-                    {bank.method.toUpperCase()}
-                  </Badge>
-                  <span className="ml-2 font-medium text-neutral-900">{bank.bank}</span>
-                </span>
-                <span>{formatCurrency(bank.total)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {settlement.reviewerName && (
-        <p className="text-caption text-neutral-500">
-          Reviewed oleh {settlement.reviewerName} pada {settlement.reviewedAt}
-        </p>
-      )}
-
-      {canReview && (
-        <Button
-          variant="primary"
-          size="md"
-          fullWidth
-          onClick={onReview}
-          loading={isReviewing}
-          className="!bg-success-600 hover:!bg-success-700"
+    <div className={cn(expanded && 'bg-neutral-50/50')}>
+      <div className="flex items-center hover:bg-neutral-50 transition-colors">
+        {/* Area klik untuk buka/tutup rincian */}
+        <button
+          type="button"
+          onClick={onToggle}
+          className="flex-1 min-w-0 text-left p-3 sm:p-4 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-inset"
         >
-          Tandai Sudah Direview
-        </Button>
+          {expanded ? (
+            <ChevronDown className="w-4 h-4 text-neutral-400 shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+          )}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold text-neutral-900">{formatDate(settlement.date)}</span>
+              <Badge tone={isReviewed ? 'success' : 'neutral'} variant="soft" size="sm">
+                {isReviewed ? 'Direview' : 'Disetor'}
+              </Badge>
+            </div>
+            <p className="text-caption text-neutral-500 mt-0.5">{settlement.cashierName}</p>
+          </div>
+          <div className="text-right shrink-0">
+            <p className="font-semibold text-neutral-900 tabular-nums">
+              {formatCurrency(settlement.totalCounted)}
+            </p>
+            <VarianceLabel variance={variance} />
+          </div>
+        </button>
+
+        {/* Aksi owner langsung di baris (tanpa perlu expand), di sebelah nominal &
+            selisih. Setoran 'Disetor' bisa Review + Edit; yang sudah 'Direview' cukup
+            Edit. Kasir tidak melihat tombol. */}
+        {isOwner && (
+          <div className="flex items-center gap-1 pr-2 sm:pr-3 shrink-0">
+            {!isReviewed && (
+              <IconButton
+                variant="outline"
+                size="sm"
+                label="Review setoran"
+                icon={<CheckCircle />}
+                onClick={onReview}
+                className="!text-primary-700 hover:!bg-primary-50"
+              />
+            )}
+            <IconButton
+              variant="outline"
+              size="sm"
+              label="Edit setoran"
+              icon={<Pencil />}
+              onClick={onEdit}
+            />
+          </div>
+        )}
+      </div>
+
+      {expanded && (
+        <div className="px-3 sm:px-4 pb-4 pl-9 sm:pl-10 -mt-1">
+          <div className="rounded-lg border border-neutral-200/60 bg-white p-3 sm:p-4">
+            <SettlementDetail settlement={settlement} />
+          </div>
+        </div>
       )}
     </div>
   )
 }
 
-function EmptyStateCard({
-  icon: Icon,
-  title,
-  message,
-  actionLabel,
-  onAction,
-  actionLoading,
-  tone = 'warning',
-}: {
-  icon: typeof Wallet
-  title: string
-  message: string
-  actionLabel: string
-  onAction: () => void
-  actionLoading?: boolean
-  tone?: 'warning' | 'neutral'
-}) {
+// Label selisih: "Pas" kalau 0, atau +/− berwarna (lebih = biru, kurang = merah).
+function VarianceLabel({ variance }: { variance: number }) {
+  if (variance === 0) {
+    return <span className="text-caption font-medium text-success-700">Pas</span>
+  }
   return (
-    <div className="bg-white rounded-2xl p-6 sm:p-8 text-center border border-neutral-200/60">
-      <div
-        className={cn(
-          'w-14 h-14 rounded-full mx-auto mb-3 flex items-center justify-center',
-          tone === 'warning' ? 'bg-warning-100 text-warning-700' : 'bg-neutral-100 text-neutral-600'
-        )}
-      >
-        <Icon className="w-7 h-7" />
-      </div>
-      <h2 className="text-title font-semibold text-neutral-900 mb-1">{title}</h2>
-      <p className="text-body-sm text-neutral-600 mb-4">{message}</p>
-      <Button variant="primary" size="md" onClick={onAction} loading={actionLoading}>
-        {actionLabel}
-      </Button>
-    </div>
+    <span
+      className={cn(
+        'text-caption font-medium tabular-nums',
+        variance > 0 ? 'text-primary-700' : 'text-danger-700',
+      )}
+    >
+      {variance > 0 ? '+' : '−'}
+      {formatCurrency(Math.abs(variance))}
+    </span>
   )
 }

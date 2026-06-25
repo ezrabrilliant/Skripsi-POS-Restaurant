@@ -1,6 +1,6 @@
-// MenuPerformanceTab REV 2.13 - tab "Menu" dashboard ownerow.
-// Menu Terlaris (tabel: qty/omzet/laba/margin) + Penjualan per Kategori (bar + tabel).
-// Owner-only (laba/margin dari unitCost). Fetch GET /dashboard/owner/menu-performance.
+// Tab "Menu" pada laporan pemilik.
+// Menu terlaris (tabel: jumlah/omzet/laba/margin) + penjualan per kategori. Khusus
+// pemilik (laba & margin memakai harga modal).
 import { useQuery } from '@tanstack/react-query'
 import { BarChart, Bar, XAxis, YAxis, Tooltip as ChartTooltip, ResponsiveContainer, Cell } from 'recharts'
 import {
@@ -27,6 +27,7 @@ export default function MenuPerformanceTab({
   preview?: boolean
   headerAction?: React.ReactNode
 }) {
+  // [getOwnerMenuPerformance] transaction_items GROUP BY menu_id (terjual/omzet/modal) di periode.  detail: QUERY-DATABASE.md
   const { data, isLoading, error } = useQuery({
     queryKey: ['ownerMenuPerformance', period],
     queryFn: () => dashboardService.getOwnerMenuPerformance(period),

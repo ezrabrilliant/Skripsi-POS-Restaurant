@@ -1,11 +1,8 @@
-// UsersPage - REV 2.3 owner-only manajemen user.
-// Group: Owner + Staf (kasir + waiter). CRUD dgn Dialog form, confirm delete.
+// Halaman Pegawai — kelola akun pegawai. Khusus pemilik.
+// Dikelompokkan: Pemilik + Staf (kasir + pelayan). Tambah/ubah/hapus lewat form.
 
-import { useState, type FormEvent } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, Pencil, UserX, User as UserIcon, Shield, Users as UsersIcon } from 'lucide-react'
-import { userService } from '@/services'
-import { useAuthStore } from '@/stores/authStore'
+import { useUsersData } from '@/features/users/useUsersData'
 import { ROLE_LABELS } from '@/types'
 import type { User as UserType, UserRole } from '@/types'
 import { cn } from '@/lib/utils'
@@ -22,15 +19,6 @@ import {
   Page,
   type ComboboxOption,
 } from '@/design-system/primitives'
-import { useToast } from '@/design-system/hooks/useToast'
-import { useConfirm } from '@/design-system/hooks/useConfirm'
-
-type UserFormData = {
-  name: string
-  pin: string
-  role: UserRole
-  isActive: boolean
-}
 
 const ROLE_OPTIONS: ComboboxOption[] = [
   { value: 'cashier', label: 'Kasir' },
@@ -38,116 +26,9 @@ const ROLE_OPTIONS: ComboboxOption[] = [
   { value: 'owner', label: 'Owner' },
 ]
 
-const initialFormData: UserFormData = { name: '', pin: '', role: 'cashier', isActive: true }
-
 export default function UsersPage() {
-  const [isModalOpen, setIsModalOpen] = useState(false)
-  const [editingUser, setEditingUser] = useState<UserType | null>(null)
-  const [formData, setFormData] = useState<UserFormData>(initialFormData)
-  const toast = useToast()
-  const confirm = useConfirm()
-  const queryClient = useQueryClient()
-  const { user: currentUser, setUser } = useAuthStore()
-
-  const { data: users = [], isLoading } = useQuery({
-    queryKey: ['users'],
-    queryFn: userService.getAllUsers,
-  })
-
-  const createMutation = useMutation({
-    mutationFn: userService.createUser,
-    onSuccess: () => {
-      toast.success('User berhasil ditambahkan')
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-      closeModal()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: Partial<UserFormData> }) =>
-      userService.updateUser(id, data),
-    onSuccess: (updated) => {
-      toast.success('User berhasil diupdate')
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-      if (updated.id === currentUser?.id) setUser(updated)
-      closeModal()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: userService.deleteUser,
-    onSuccess: () => {
-      toast.success('User dinonaktifkan')
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const openCreateModal = () => {
-    setEditingUser(null)
-    setFormData(initialFormData)
-    setIsModalOpen(true)
-  }
-
-  const openEditModal = (user: UserType) => {
-    setEditingUser(user)
-    setFormData({ name: user.name, pin: '', role: user.role, isActive: user.isActive })
-    setIsModalOpen(true)
-  }
-
-  const closeModal = () => {
-    setIsModalOpen(false)
-    setEditingUser(null)
-    setFormData(initialFormData)
-  }
-
-  const handleSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    // Backend wajib PIN tepat 6 digit (^\d{6}$). Create: wajib. Edit: boleh
-    // kosong (tidak diubah), tapi kalau diisi wajib 6 digit.
-    if (!editingUser && formData.pin.length !== 6) {
-      toast.error('PIN harus 6 digit angka')
-      return
-    }
-    if (editingUser && formData.pin && formData.pin.length !== 6) {
-      toast.error('PIN harus 6 digit angka')
-      return
-    }
-    if (editingUser) {
-      const updateData: Partial<UserFormData> = {
-        name: formData.name,
-        role: formData.role,
-        isActive: formData.isActive,
-      }
-      if (formData.pin) updateData.pin = formData.pin
-      updateMutation.mutate({ id: editingUser.id, data: updateData })
-    } else {
-      createMutation.mutate(formData)
-    }
-  }
-
-  const handleDelete = async (user: UserType) => {
-    if (user.id === currentUser?.id) {
-      toast.error('Tidak dapat menonaktifkan akun sendiri')
-      return
-    }
-    const confirmed = await confirm({
-      title: `Nonaktifkan user "${user.name}"?`,
-      description: 'Akun dinonaktifkan (tidak bisa login). Bisa diaktifkan lagi nanti lewat Edit.',
-      confirmText: 'Ya, Nonaktifkan',
-      tone: 'danger',
-    })
-    if (!confirmed) {
-      return
-    }
-    deleteMutation.mutate(user.id)
-  }
-
-  const owners = users.filter((user: UserType) => user.role === 'owner')
-  const staff = users.filter((user: UserType) => user.role === 'cashier' || user.role === 'waiter')
-  const isSelfEdit = editingUser?.id === currentUser?.id
+  // Semua data + form + aksi ada di controller useUsersData. View ini hanya tampilan.
+  const users = useUsersData()
 
   return (
     <Page
@@ -158,14 +39,14 @@ export default function UsersPage() {
           variant="primary"
           size="md"
           leftIcon={<Plus className="w-4 h-4" />}
-          onClick={openCreateModal}
+          onClick={users.openCreateModal}
         >
           Tambah User
         </Button>
       }
     >
       <div className="max-w-3xl mx-auto space-y-5">
-        {isLoading ? (
+        {users.isLoading ? (
           <div className="space-y-3">
             <Skeleton className="h-20" />
             <Skeleton className="h-20" />
@@ -176,34 +57,32 @@ export default function UsersPage() {
             <UserGroup
               icon={<Shield className="w-5 h-5 text-warning-700" />}
               title="Owner"
-              count={owners.length}
-              users={owners}
-              currentUserId={currentUser?.id}
-              onEdit={openEditModal}
-              onDelete={handleDelete}
+              count={users.owners.length}
+              users={users.owners}
+              currentUserId={users.currentUserId}
+              onEdit={users.openEditModal}
+              onDelete={users.handleDelete}
             />
             <UserGroup
               icon={<UsersIcon className="w-5 h-5 text-primary-700" />}
               title="Staf - Kasir & Pelayan"
-              count={staff.length}
-              users={staff}
-              currentUserId={currentUser?.id}
-              onEdit={openEditModal}
-              onDelete={handleDelete}
+              count={users.staff.length}
+              users={users.staff}
+              currentUserId={users.currentUserId}
+              onEdit={users.openEditModal}
+              onDelete={users.handleDelete}
               emptyMessage="Belum ada staf. Tambah lewat tombol di atas."
             />
           </>
         )}
 
-        {isModalOpen && (
+        {users.isModalOpen && (
           <Dialog
             open
-            onOpenChange={(isOpen) => !isOpen && closeModal()}
-            title={editingUser ? 'Edit User' : 'Tambah User Baru'}
+            onOpenChange={(isOpen) => !isOpen && users.closeModal()}
+            title={users.editingUser ? 'Edit User' : 'Tambah User Baru'}
             description={
-              editingUser?.id === currentUser?.id
-                ? 'Anda sedang edit akun sendiri. Role dikunci.'
-                : undefined
+              users.isSelfEdit ? 'Anda sedang edit akun sendiri. Role dikunci.' : undefined
             }
             size="sm"
             footer={
@@ -213,47 +92,56 @@ export default function UsersPage() {
                 variant="primary"
                 size="md"
                 fullWidth
-                loading={createMutation.isPending || updateMutation.isPending}
+                loading={users.isSaving}
               >
                 Simpan
               </Button>
             }
           >
-            <form id="user-form" onSubmit={handleSubmit} className="space-y-3">
+            <form id="user-form" onSubmit={users.handleSubmit} className="space-y-3">
               <Input
                 label="Nama"
                 type="text"
-                value={formData.name}
-                onChange={(event) => setFormData({ ...formData, name: event.target.value })}
+                value={users.formData.name}
+                onChange={(event) =>
+                  users.setFormData({ ...users.formData, name: event.target.value })
+                }
                 required
                 autoFocus
               />
               <Input
-                label={`PIN (4-6 digit)${editingUser ? ' - kosongkan jika tidak diubah' : ''}`}
+                label={`PIN (4-6 digit)${users.editingUser ? ' - kosongkan jika tidak diubah' : ''}`}
                 type="password"
                 inputMode="numeric"
-                value={formData.pin}
+                value={users.formData.pin}
                 onChange={(event) =>
-                  setFormData({ ...formData, pin: event.target.value.replace(/\D/g, '').slice(0, 6) })
+                  users.setFormData({
+                    ...users.formData,
+                    pin: event.target.value.replace(/\D/g, '').slice(0, 6),
+                  })
                 }
-                required={!editingUser}
+                required={!users.editingUser}
                 maxLength={6}
                 placeholder="••••••"
               />
               <Combobox
                 label="Role"
-                value={formData.role}
-                onValueChange={(value) => setFormData({ ...formData, role: value as UserRole })}
+                value={users.formData.role}
+                onValueChange={(value) =>
+                  users.setFormData({ ...users.formData, role: value as UserRole })
+                }
                 options={ROLE_OPTIONS}
-                disabled={isSelfEdit}
-                helper={isSelfEdit ? 'Tidak dapat mengubah role sendiri' : undefined}
+                disabled={users.isSelfEdit}
+                helper={users.isSelfEdit ? 'Tidak dapat mengubah role sendiri' : undefined}
                 searchPlaceholder="Cari role..."
               />
-              {editingUser && !isSelfEdit && (
+              {users.editingUser && !users.isSelfEdit && (
                 <Checkbox
                   label="Akun aktif (bisa login & dipakai)"
-                  checked={formData.isActive}
-                  onCheckedChange={(checked) => setFormData({ ...formData, isActive: checked })}
+                  checked={users.formData.isActive}
+                  onCheckedChange={(checked) =>
+                    users.setFormData({ ...users.formData, isActive: checked })
+                  }
                 />
               )}
             </form>

@@ -1,7 +1,6 @@
-// TrendTab REV 2.13 - tab "Tren" dashboard owner.
-// Tren Omzet (area chart, bucket adaptif jam/hari/bulan) + Jam Ramai (bar chart,
-// distribusi per jam-of-day; disembunyikan saat granularity='hour' = redundan).
-// Fetch GET /dashboard/owner/trend.
+// Tab "Tren" pada laporan pemilik.
+// Grafik naik-turun omzet (per jam/hari/bulan, menyesuaikan rentang) + grafik
+// jam-jam ramai. Grafik jam ramai disembunyikan kalau datanya sudah per jam.
 import { useQuery } from '@tanstack/react-query'
 import {
   AreaChart,
@@ -47,6 +46,7 @@ export default function TrendTab({
   preview?: boolean
   headerAction?: React.ReactNode
 }) {
+  // [getOwnerTrend] transactions GROUP BY shift.date (omzet per hari) + jam ramai.  detail: QUERY-DATABASE.md
   const { data, isLoading, error } = useQuery({
     queryKey: ['ownerTrend', period],
     queryFn: () => dashboardService.getOwnerTrend(period),

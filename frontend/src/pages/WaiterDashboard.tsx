@@ -1,7 +1,6 @@
-// WaiterDashboard - REV 2.3 (+ order-intake )
-// Primary: kartu CTA "Input Order" (POS) di paling atas + kartu "Stok Porsi" +
-// quick action Opname/Mark Habis. Waiter kini input order sebagai alur normal;
-// pembayaran tetap diproses kasir (tombol Bayar disembunyikan + ditolak backend).
+// Beranda Pelayan. Paling atas: kartu "Input Order" (ke POS) + kartu "Stok Porsi" +
+// pintasan Opname/Tandai Habis. Pelayan boleh menginput pesanan seperti biasa;
+// pembayarannya tetap diproses kasir (tombol Bayar disembunyikan + ditolak server).
 
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -24,6 +23,7 @@ import { Skeleton, Badge, Page } from '@/design-system/primitives'
 export default function WaiterDashboard() {
   const { user } = useAuthStore()
 
+  // [getWaiterDashboard] stok porsi menipis (current_qty <= min_stock) + kasir bertugas hari ini.  detail: docs/penjelasan-kode/QUERY-DATABASE.md
   const { data: dashboard, isLoading } = useQuery({
     queryKey: ['waiterDashboard'],
     queryFn: dashboardService.getWaiterDashboard,

@@ -1,12 +1,10 @@
-// StaffTab REV 2.13 - tab "Kasir" dashboard ownerow.
-// Performa Kasir (omzet/tx/ATV per pemilik shift) + Riwayat Setoran & Selisih
-// (variance counted−system per business day). Fetch GET /dashboard/owner/staff.
+// Tab "Kasir" pada laporan pemilik. Berisi performa tiap kasir (omzet/jumlah
+// transaksi/rata-rata belanja) + riwayat setoran & selisihnya (uang hitungan kasir
+// dikurangi catatan, per hari).
 //
-// REV 2.14 (/laporan): tambah aksi "Review" inline untuk setoran berstatus
-// submitted (owner-only di /laporan). Settlement.id tidak ada di staff endpoint,
-// jadi di-resolve frontend-only via date→id map dari settlementService.list()
-// (settlement unik per business day). `preview` = mode ringkas untuk beranda:
-// hanya Riwayat Setoran 5 baris terbaru, tanpa Performa Kasir & tanpa tombol.
+// Di halaman Laporan, setoran yang masih "submitted" punya tombol "Review" (khusus
+// pemilik). `preview` = mode ringkas untuk beranda: hanya 5 setoran terbaru, tanpa
+// tabel performa kasir & tanpa tombol.
 import { useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -58,6 +56,7 @@ export default function StaffTab({
   const toast = useToast()
   const confirm = useConfirm()
 
+  // [getOwnerStaff] transactions GROUP BY shift.cashier_id (omzet/atv per kasir) + riwayat setoran.  detail: QUERY-DATABASE.md
   const { data, isLoading, error } = useQuery({
     queryKey: ['ownerStaff', period],
     queryFn: () => dashboardService.getOwnerStaff(period),

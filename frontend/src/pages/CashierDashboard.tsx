@@ -1,18 +1,14 @@
-// CashierDashboard - REV 2.3 + REV 2.5
-// Conditional primary (3 branch):
-//   - !myActiveShift && hasOtherActiveSameDay (REV 2.5 multi-cashier):
-//     → Card hijau "Bantu Input Order" merujuk ke /pos +
-//       Hint kecil "Mau buka shift baru sendiri (tipe lain)?"
-//   - !myActiveShift && !hasOtherActiveSameDay:
-//     → CTA besar "Buka Kasir" dgn Dialog form (kasir pertama hari ini)
-//   - myActiveShift:
-//     → 3 action card + ringkasan hari ini 6 buckets + OtherActiveShiftInfo kalau ada
+// Beranda Kasir. Tampilan utamanya menyesuaikan keadaan shift:
+//   - Saya belum punya shift, tapi kasir lain sudah buka → kartu "Bantu Input Order"
+//     (mengarah ke POS) + ajakan kecil "mau buka shift sendiri (tipe lain)?".
+//   - Belum ada shift sama sekali → tombol besar "Buka Kasir" (kasir pertama hari ini).
+//   - Saya punya shift → 3 kartu aksi + ringkasan penjualan hari ini + info shift kasir lain.
 //
-// Secondary: reminder stok + secondary action links.
+// Di bawahnya: pengingat stok + pintasan ke halaman lain.
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { shiftService } from '@/services/shiftService'
+import { useShift } from '@/hooks/useShift'
 import { Link, useNavigate } from 'react-router-dom'
 import OverdueShiftGate from '@/components/OverdueShiftGate'
 import CashierTodayCards from '@/components/CashierTodayCards'
@@ -33,32 +29,26 @@ import type { ShiftType, MethodTotalEntry } from '@/types'
 import { formatCurrency, formatTime, cn } from '@/lib/utils'
 import { Button, Badge, Skeleton, Page } from '@/design-system/primitives'
 import OpenShiftDialog from '@/components/OpenShiftDialog'
+import SerahTerimaModal from '@/components/shifts/SerahTerimaModal'
 
-// REV 2.6: METHOD_LABEL hardcoded dihapus. Label datang dari `entry.methodLabel`
-// (sumber: master `payment_methods`). Lihat ActiveShiftPanel.today.byMethod render.
+// Label metode bayar diambil dari data (entry.methodLabel), bukan daftar tetap di sini.
 
 export default function CashierDashboard() {
   const { user } = useAuthStore()
   const navigate = useNavigate()
   const [showOpenModal, setShowOpenModal] = useState(false)
+  const [showSerahTerima, setShowSerahTerima] = useState(false)
 
+  // [getCashierDashboard] shift aktif kasir + omzet hari ini per metode + pesanan terbuka + top menu + stok rendah.  detail: docs/penjelasan-kode/QUERY-DATABASE.md
   const { data: dashboard, isLoading, refetch } = useQuery({
     queryKey: ['cashierDashboard'],
     queryFn: dashboardService.getCashierDashboard,
   })
 
-  // REV 2.3 shift-decoupling: cek SEMUA shift aktif system-wide. Filter milik
-  // user yang login untuk decide CTA buka shift, dan tampilkan shift kasir
-  // lain (overlap) sebagai info kalau ada.
-  const { data: activeShifts = [] } = useQuery({
-    queryKey: ['shifts', 'active'],
-    queryFn: () => shiftService.getActiveShifts(),
-  })
-  const myActiveShift = activeShifts.find((s) => s.cashierId === user?.id) ?? null
-  const otherActiveShifts = activeShifts.filter((s) => s.cashierId !== user?.id)
-
-  // REV 2.12: ada shift overdue → blok dashboard, arahkan tutup shift kemarin.
-  const overdueShift = activeShifts.find((s) => s.isOverdue) ?? null
+  // Info shift dari satu connector (useShift) - tidak query getActiveShifts sendiri.
+  // myActiveShift = untuk memutuskan tombol buka shift; otherActiveShifts = info shift
+  // kasir lain yang sedang jalan; overdueShift = untuk blok dashboard.
+  const { activeShifts, myActiveShift, otherActiveShifts, overdueShift } = useShift()
   if (overdueShift) {
     return <OverdueShiftGate shift={overdueShift} onGoToSettlement={() => navigate('/settlement')} />
   }
@@ -76,11 +66,30 @@ export default function CashierDashboard() {
           </>
         )}
 
-        {/* REV 2.5: kasir kedua login saat ada shift kasir lain aktif → "Bantu Input Order" */}
+        {/* Kasir kedua login saat ada shift kasir lain yang masih jalan: bisa bantu input
+            order, atau SERAH TERIMA (take over shift kasir itu - lihat detail dulu). */}
         {dashboard && !myActiveShift && otherActiveShifts.length > 0 && (
           <>
             <BantuInputOrderCard shifts={otherActiveShifts} />
-            <ChangeOrNewShiftHint onOpen={() => setShowOpenModal(true)} />
+            <div className="bg-white rounded-xl p-3 sm:p-4 border border-neutral-200/60 flex items-center justify-between gap-3">
+              <div className="text-body-sm text-neutral-600 min-w-0">
+                Mau ambil alih shift{' '}
+                <span className="font-medium text-neutral-900">
+                  {otherActiveShifts[0]?.cashierName ?? 'kasir sebelumnya'}
+                </span>
+                ? Lihat detailnya dulu.
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<ArrowRight className="w-4 h-4" />}
+                onClick={() => setShowSerahTerima(true)}
+                className="shrink-0"
+              >
+                Serah Terima
+              </Button>
+            </div>
+            {/* <ChangeOrNewShiftHint onOpen={() => setShowOpenModal(true)} /> */}
           </>
         )}
 
@@ -100,7 +109,7 @@ export default function CashierDashboard() {
               }}
               today={dashboard.today}
             />
-            {/* REV 2.13: kartu ringan menu terlaris + statistik order hari ini */}
+            {/* Kartu menu terlaris + statistik pesanan hari ini */}
             <CashierTodayCards today={dashboard.today} />
             {otherActiveShifts.length > 0 && (
               <OtherActiveShiftInfo shifts={otherActiveShifts} />
@@ -123,6 +132,17 @@ export default function CashierDashboard() {
               refetch()
             }}
             activeShifts={activeShifts}
+          />
+        )}
+
+        {showSerahTerima && otherActiveShifts[0] && (
+          <SerahTerimaModal
+            outgoingShift={otherActiveShifts[0]}
+            onClose={() => setShowSerahTerima(false)}
+            onSuccess={() => {
+              setShowSerahTerima(false)
+              refetch()
+            }}
           />
         )}
     </Page>
@@ -163,7 +183,7 @@ function ActiveShiftPanel({
   today: {
     revenue: number
     transactionCount: number
-    /** REV 2.6: array dinamis per payment method code (drop MethodTotals 6-key). */
+    /** Rincian per metode bayar. */
     byMethod: MethodTotalEntry[]
     openTransactionCount: number
   }
@@ -230,9 +250,8 @@ function ActiveShiftPanel({
           <p className="text-caption text-neutral-500">Total pendapatan</p>
           <p className="text-display text-neutral-900 tabular-nums">{formatCurrency(today.revenue)}</p>
         </div>
-        {/* REV 2.6: iterate MethodTotalEntry[] - label + colorHex per row dari
-            backend (sumber master payment_methods). Empty state kalau belum ada
-            transaksi hari ini (semua method total=0 atau backend kirim []). */}
+        {/* Rincian per metode bayar (label + warna dari data). Kalau belum ada
+            penjualan hari ini, tampilkan pesan kosong. */}
         {today.byMethod.length === 0 ? (
           <p className="text-body-sm text-neutral-500 pt-3 border-t border-neutral-100">
             Belum ada penjualan hari ini.
@@ -354,10 +373,9 @@ function SecondaryActionsCard() {
 // OpenShiftModal sebelumnya di sini - sekarang di-extract ke @/components/OpenShiftDialog
 // supaya POSPage gate (kasir login + 0 active shift) bisa reuse komponen yang sama.
 
-// REV 2.5 multi-cashier sharing: kasir kedua login saat shift tipe sama sudah
-// dibuka kasir lain. Card primary hijau yang merujuk ke /pos - BUKAN CTA
-// "Belum buka kasir" yang misleading (karena kasir kedua tidak perlu buka shift
-// duplikat per backend constraint REV 2.5).
+// Kartu untuk kasir kedua: shift sudah dibuka kasir lain, jadi kasir ini tidak perlu
+// buka shift sendiri — cukup bantu input pesanan lewat POS. Kartu ini menghindari
+// ajakan "Belum buka kasir" yang menyesatkan.
 function BantuInputOrderCard({
   shifts,
 }: {
@@ -394,29 +412,29 @@ function BantuInputOrderCard({
   )
 }
 
-// REV 2.5: hint kecil di bawah BantuInputOrderCard supaya kasir kedua tetap punya
-// jalur buka shift TIPE LAIN (mis. pagi sudah Bryant → Jason buka malam karena
-// memang giliran malam Jason). OpenShiftDialog akan grayed out tipe yang aktif.
-function ChangeOrNewShiftHint({ onOpen }: { onOpen: () => void }) {
-  return (
-    <div className="bg-white rounded-xl p-3 sm:p-4 border border-neutral-200/60 flex items-center justify-between gap-3">
-      <div className="text-body-sm text-neutral-600 min-w-0">
-        Mau buka shift baru sendiri (tipe lain)?
-      </div>
-      <button
-        type="button"
-        onClick={onOpen}
-        className="text-body-sm font-medium text-primary-700 hover:underline shrink-0"
-      >
-        Buka Kasir
-      </button>
-    </div>
-  )
-}
+// Ajakan kecil di bawah kartu di atas, supaya kasir kedua tetap bisa buka shift TIPE
+// LAIN (mis. pagi sudah dibuka orang lain → dia buka malam). Tipe yang sedang aktif
+// akan dinonaktifkan di jendela Buka Kasir.
+// function ChangeOrNewShiftHint({ onOpen }: { onOpen: () => void }) {
+//   return (
+//     <div className="bg-white rounded-xl p-3 sm:p-4 border border-neutral-200/60 flex items-center justify-between gap-3">
+//       <div className="text-body-sm text-neutral-600 min-w-0">
+//         Mau buka shift baru sendiri (tipe lain)?
+//       </div>
+//       <button
+//         type="button"
+//         onClick={onOpen}
+//         className="text-body-sm font-medium text-primary-700 hover:underline shrink-0"
+//       >
+//         Buka Kasir
+//       </button>
+//     </div>
+//   )
+// }
 
-// REV 2.3 shift-decoupling: tampilkan info shift kasir LAIN yang aktif.
-// Sekarang (REV 2.5) cuma dirender kalau kasir login PUNYA shift sendiri + ada
-// shift kasir lain juga aktif (kasus pagi Bryant + malam Jason simultan).
+// Menampilkan info shift kasir LAIN yang sedang aktif. Hanya muncul kalau kasir yang
+// login punya shift sendiri DAN ada shift kasir lain yang juga aktif (mis. shift pagi
+// dan malam berjalan bersamaan).
 function OtherActiveShiftInfo({
   shifts,
 }: {

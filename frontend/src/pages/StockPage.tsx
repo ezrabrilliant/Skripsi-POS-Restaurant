@@ -1,22 +1,18 @@
-// REV 2.11 StockPage - Stok Porsi saja (raw-materials subsystem dihapus).
-// Akses semua role (per matrix REV 2.3: view + opname + mark-habis terbuka).
-// Aksi: restock pagi (kelipatan 5), barang masuk darurat, opname batch, mark habis quick.
+// Halaman Stok — khusus Stok Porsi. Bisa diakses semua peran (lihat + opname +
+// tandai habis terbuka untuk semua).
+// Halaman ini tipis: cuma judul + ringkasan; isinya diserahkan ke PortionStockTab.
+// Angka ringkasan diambil dari hook useStockData (cache-nya dipakai bareng tab di
+// bawah, jadi tidak ada permintaan ganda).
 
-import { useQuery } from '@tanstack/react-query'
 import { PageHeader } from '@/design-system/primitives'
-import { portionService } from '@/services/portionService'
 import PortionStockTab from '@/components/stock/PortionStockTab'
+import { useStockData } from '@/features/stock/useStockData'
 
 export default function StockPage() {
-  // Subtitle insight: query SAMA-KEY dengan PortionStockTab (['portionStocks']) →
-  // cache hit, tanpa fetch tambahan. Tab tetap pegang refetch-on-mount-nya sendiri.
-  const { data: stocks } = useQuery({
-    queryKey: ['portionStocks'],
-    queryFn: () => portionService.list(),
-  })
-  const subtitle = stocks
-    ? `${stocks.filter((s) => s.stockType === 'portion').length} stok porsi · ${stocks.filter((s) => s.isLow).length} rendah`
-    : undefined
+  const { portionStocks, lowCount, isLoading } = useStockData()
+  const subtitle = isLoading
+    ? undefined
+    : `${portionStocks.length} stok porsi · ${lowCount} rendah`
 
   return (
     <div className="h-full flex flex-col">

@@ -1,12 +1,10 @@
-// REV 2.3.1 LoginPage - 2 mode:
-//   (A) Cached mode: nama pegawai terakhir disimpan di localStorage. Tampilan
-//       welcome "Halo, [Nama]" + numpad PIN 6 digit langsung. "Ganti Pengguna"
-//       link reset ke fresh mode.
-//   (B) Fresh mode: form 2 field nama + PIN (untuk first time atau setelah
-//       ganti pengguna).
+// Halaman Login — dua tampilan:
+//   (A) Sudah pernah login: nama pegawai terakhir diingat di browser. Tampil
+//       "Halo, [Nama]" + papan angka PIN 6 digit langsung. "Ganti Pengguna"
+//       kembali ke form kosong.
+//   (B) Belum pernah / ganti pengguna: form isi nama + PIN.
 //
-// Numpad: tactile mobile-first - pegawai pakai HP. Tombol min 56×56 (jauh di
-// atas 44px min touch target).
+// Papan angka dibuat besar (tombol minimal 56×56) karena pegawai memakai HP.
 
 import { useState, useRef, useEffect, type FormEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -28,7 +26,7 @@ export default function LoginPage() {
   const showFresh = forceFreshMode || !isCachedMode
   const toast = useToast()
 
-  // REV 2.12: branding dari identitas resto (endpoint publik, tanpa auth).
+  // Nama & logo toko diambil dari identitas toko (bisa dibaca tanpa login).
   const { data: identity } = useQuery({
     queryKey: ['settings', 'public'],
     queryFn: settingsService.getPublicIdentity,

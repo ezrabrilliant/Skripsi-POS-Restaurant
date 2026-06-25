@@ -2,6 +2,8 @@
 // PageHeader + Tabs (Menu Jual / Varian SKU). Memegang query bersama
 // (key ['menus','admin',showInactive] - SAMA dgn MenuFormModal supaya cache
 // konsisten) + showInactive + routing tab via ?tab + focusMenuId.
+//
+// Query DB tiap bagian (detail lengkap): docs/penjelasan-kode/QUERY-DATABASE.md
 import { useCallback, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -18,6 +20,11 @@ export default function MenuPage() {
     // includeHidden TETAP true (owner token bikin backend kirim cost) supaya
     // cache konsisten dengan MenuFormModal. SKU posVisible=false ditampilkan di
     // tab "Varian SKU"; menu jual (posVisible=true) di tab "Menu Jual".
+    // [menus.service.ts listMenus] (token owner → ikut kirim cost)
+    //   SELECT m.* FROM menus m
+    //   WHERE m.is_active = 1            -- saat "tampilkan nonaktif" mati; includeHidden=true → semua pos_visible
+    //   ORDER BY m.category ASC, m.name ASC;
+    //   + relasi: portion_stocks, menu_variants(+options), menu_option_groups(+options), paket_components(+choices)
     queryKey: ['menus', 'admin', showInactive],
     queryFn: () => menuService.list({ activeOnly: !showInactive, includeStock: true, includeHidden: true }),
   })

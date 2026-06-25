@@ -1,6 +1,6 @@
-// RingkasanTab REV 2.13 - konten dashboard owner "Ringkasan" (eks-OwnerDashboard).
-// KPI Pendapatan/COGS/Laba + Margin% (BARU) + shift panel + chart per metode +
-// tabel bank + reminder + quick links. Fetch GET /dashboard/owner (period).
+// Tab "Ringkasan" pada laporan pemilik.
+// Angka utama Pendapatan / Modal / Laba + Margin% + panel shift + grafik per metode
+// bayar + tabel bank + pengingat + pintasan.
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
@@ -31,7 +31,7 @@ import {
   type OwnerReportQuery,
   type ReminderCounts,
 } from '@/services/dashboardService'
-import { shiftService } from '@/services/shiftService'
+import { useShift } from '@/hooks/useShift'
 import { formatCurrency, formatShiftDate } from '@/lib/utils'
 import { Stat, Badge, Skeleton, EmptyState, Button } from '@/design-system/primitives'
 
@@ -44,6 +44,7 @@ export default function RingkasanTab({
   preview?: boolean
   headerAction?: React.ReactNode
 }) {
+  // [getOwnerReport] omzet+laba periode: transactions(status='paid', shift.date∈periode) → SUM per metode; laba = omzet − COGS − PB1.  detail: docs/penjelasan-kode/QUERY-DATABASE.md
   const { data: report, isLoading, error } = useQuery({
     queryKey: ['ownerReport', period],
     queryFn: () => dashboardService.getOwnerReport(period),
@@ -57,10 +58,8 @@ export default function RingkasanTab({
     enabled: preview,
   })
 
-  const { data: activeShifts = [] } = useQuery({
-    queryKey: ['shifts', 'active'],
-    queryFn: () => shiftService.getActiveShifts(),
-  })
+  // Info shift dari satu connector (useShift) - tidak query getActiveShifts sendiri.
+  const { activeShifts } = useShift()
 
   const chartData = useMemo(() => {
     if (!report) return []
@@ -386,7 +385,7 @@ function QuickLinks() {
   )
 }
 
-// Shift panel REV 2.3 shift-decoupling (dipindah dari OwnerDashboard).
+// Panel shift: ringkasan shift yang sedang berjalan.
 function ShiftPanel({
   shifts,
 }: {

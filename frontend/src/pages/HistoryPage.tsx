@@ -1,22 +1,11 @@
-// HistoryPage - REV 2.3 base + REV 2.5 cleanup.
-// List transaksi dengan filter status/date/orderType. Mobile-first DataTable dengan
-// card view + DropdownMenu actions (void). Click row untuk expand detail items +
-// payment breakdown.
+// Halaman Riwayat Transaksi. Menampilkan daftar transaksi yang bisa disaring per
+// status / tanggal / jenis pesanan. Dibuat ramah HP (tampilan kartu). Klik satu baris
+// untuk membuka detail item + rincian pembayarannya.
 //
-// REV 2.5 changes:
-//   - Drop Split Bill + Merge Bill row actions (split bill multi-party dihapus dari
-//     scope, merge bill trigger pindah ke TablesPage + PaymentModal).
-//   - Drop SplitBillModal + MergeBillModal imports + state.
-//   - Refactor payment display dari transaction.paymentMethod/paymentBank tunggal jadi iterate
-//     transaction.payments[] (support split tender N slice).
-//   - Tambah audit badges di expanded body:
-//       * Tx target (mergedFrom ada) → "🔗 Gabungan dari #A, #B" (clickable scroll)
-//       * Tx source (mergedIntoId set) → "🔗 Tergabung ke → #X" (clickable scroll)
-//     Click badge → setExpandedId(target) + scrollIntoView.
+// Pesanan yang digabung ditandai dengan label yang bisa diklik untuk melompat ke
+// pesanan terkait (asal ↔ tujuan gabungan).
 
-import { Fragment, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Fragment, useState } from 'react'
 import {
   ChevronRight,
   ChevronDown,
@@ -27,12 +16,13 @@ import {
   Link2,
   Wallet,
 } from 'lucide-react'
-import { transactionService } from '@/services/transactionService'
+import { useAuthStore } from '@/stores/authStore'
 import PaymentModal from '@/components/PaymentModal'
-import { paymentMethodService } from '@/services/paymentMethodService'
+import { useHistoryData } from '@/features/history/useHistoryData'
 import { ORDER_TYPE_LABELS } from '@/types'
 import type { TransactionStatus, OrderType, Transaction } from '@/types'
 import { formatCurrency, formatDateTime, cn } from '@/lib/utils'
+import { DATE_RANGE_TEMPLATES } from '@/lib/dateRange'
 import {
   Button,
   Input,
@@ -46,8 +36,6 @@ import {
   type ComboboxOption,
   type DropdownItem,
 } from '@/design-system/primitives'
-import { useToast } from '@/design-system/hooks/useToast'
-import { useConfirm } from '@/design-system/hooks/useConfirm'
 import { useIsMobile } from '@/design-system/hooks/useMediaQuery'
 
 const STATUS_OPTIONS: ComboboxOption[] = [
@@ -69,204 +57,25 @@ const STATUS_TONE: Record<TransactionStatus, 'success' | 'warning' | 'neutral'> 
   void: 'neutral',
 }
 
-// --- Date-range helpers (kalender lokal device) ---
-function localISODate(date: Date): string {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-type TemplateKey = 'today' | 'week' | 'month' | '3month'
-
-// Quick template: rentang dihitung MUNDUR dari hari ini (to = hari ini, inklusif).
-//   today   → hari ini saja
-//   week    → hari ini − 7 hari
-//   month   → hari ini − 1 bulan
-//   3month  → hari ini − 3 bulan
-const RANGE_TEMPLATES: { key: TemplateKey; label: string }[] = [
-  { key: 'today', label: 'Hari Ini' },
-  { key: 'week', label: '1 Minggu' },
-  { key: 'month', label: '1 Bulan' },
-  { key: '3month', label: '3 Bulan' },
-]
-
-function templateRange(key: TemplateKey): { from: string; to: string } {
-  const to = new Date()
-  const from = new Date(to)
-  if (key === 'week') from.setDate(from.getDate() - 7)
-  else if (key === 'month') from.setMonth(from.getMonth() - 1)
-  else if (key === '3month') from.setMonth(from.getMonth() - 3)
-  // 'today' → from tetap = hari ini
-  return { from: localISODate(from), to: localISODate(to) }
-}
-
 export default function HistoryPage() {
-  const queryClient = useQueryClient()
-  const toast = useToast()
-  const confirm = useConfirm()
   const isMobile = useIsMobile()
-  // Preset dari URL (?status=open&date=YYYY-MM-DD) — dipakai saat di-redirect dari
-  // CloseShiftBlockedModal / OverdueShiftGate supaya mendarat ter-filter pada hari &
-  // status yang tepat. Lazy initial state = baca sekali saat mount; user bebas ubah sesudahnya.
-  const [searchParams] = useSearchParams()
-  const today = localISODate(new Date())
-  // REV 2.x: filter berubah dari single-date jadi date-range. Default = hari ini saja
-  // (from = to = hari ini), BUKAN 7 hari seperti dashboard. URL ?date=X mengisi
-  // kedua ujung (backward-compat dgn redirect tutup-shift).
-  const [fromDate, setFromDate] = useState(() => searchParams.get('date') || today)
-  const [toDate, setToDate] = useState(() => searchParams.get('date') || today)
-  const [filterStatus, setFilterStatus] = useState<TransactionStatus | 'all'>(() => {
-    const s = searchParams.get('status')
-    return s === 'open' || s === 'paid' || s === 'void' ? s : 'all'
-  })
-  const [filterOrderType, setFilterOrderType] = useState<OrderType | 'all'>('all')
-  // Tx yang sedang dibayar lewat Riwayat (reuse PaymentModal apa adanya). null = tertutup.
-  const [payTransaction, setPayTransaction] = useState<Transaction | null>(null)
-  // Multi-expand: user bisa buka beberapa Tx sekaligus (mis. target merge + source-nya
-  // berdampingan untuk cross-check). Sebelumnya single accordion (expandedId number|null).
-  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set())
+  // Semua data + aksi halaman ada di controller useHistoryData. View ini hanya merakit
+  // tampilan + satu ingatan UI lokal: panel Filter di layar HP sedang terbuka/tertutup.
+  const history = useHistoryData()
   const [filterSheetOpen, setFilterSheetOpen] = useState(false)
 
-  const toggleExpanded = (id: number) =>
-    setExpandedIds((previousIds) => {
-      const nextIds = new Set(previousIds)
-      if (nextIds.has(id)) {
-        nextIds.delete(id)
-      } else {
-        nextIds.add(id)
-      }
-      return nextIds
-    })
-
-  const { data: transactions = [], isLoading } = useQuery({
-    queryKey: ['transactions', fromDate, toDate, filterStatus, filterOrderType],
-    queryFn: () =>
-      transactionService.list({
-        fromDate,
-        toDate,
-        status: filterStatus === 'all' ? undefined : filterStatus,
-        orderType: filterOrderType === 'all' ? undefined : filterOrderType,
-      }),
-    // FIX: key composite ['transactions',date,status,type] TIDAK kena prefix-invalidate
-    // dari pembayaran (addPayMutation invalidate ['transactions','open-today'] dll, bukan
-    // bare ['transactions']). Tanpa 'always', bayar di POS → balik ke History dalam 5 menit
-    // masih menampilkan Tx itu sebagai 'open'. 'always' memaksa refetch tiap halaman dibuka.
-    refetchOnMount: 'always',
-  })
-
-  // REV 2.6: lookup label dari master payment_methods (sumber: tabel
-  // `payment_methods` owner-configurable). Pakai shared queryKey 'active' supaya
-  // cache hit dengan PaymentModal. Fallback ke uppercase code kalau method
-  // sudah dihapus dari master (historical Tx tetap render readable).
-  const { data: paymentMethods = [] } = useQuery({
-    queryKey: ['paymentMethods', 'active'],
-    queryFn: () => paymentMethodService.list(false),
-    staleTime: 5 * 60_000,
-  })
-  const methodLabelMap = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const paymentMethod of paymentMethods) {
-      map.set(paymentMethod.code, paymentMethod.label)
-    }
-    return map
-  }, [paymentMethods])
-  const labelForMethod = (code: string): string =>
-    methodLabelMap.get(code) ?? code.toUpperCase()
-
-  // REV 2.5: derive mergedFromMap dari list - untuk setiap Tx target, kumpulkan OBJEK
-  // source-nya (bukan cuma id) supaya detail target bisa menampilkan item dari tiap
-  // pesanan yang digabung + breakdown rekonsiliasi ke total aggregate. Hanya source
-  // yang ikut ter-filter (visible) yang tersedia - target & source selalu satu status
-  // + tanggal sama, jadi keduanya muncul/hilang bareng di view ter-filter.
-  const mergedFromMap = useMemo(() => {
-    const map = new Map<number, Transaction[]>()
-    for (const transaction of transactions) {
-      if (transaction.mergedIntoId !== null) {
-        const sourceList = map.get(transaction.mergedIntoId) ?? []
-        sourceList.push(transaction)
-        map.set(transaction.mergedIntoId, sourceList)
-      }
-    }
-    return map
-  }, [transactions])
-
-  const voidMutation = useMutation({
-    mutationFn: (id: number) => transactionService.void(id),
-    onSuccess: () => {
-      toast.success('Transaksi dibatalkan (stok dikembalikan)')
-      queryClient.invalidateQueries({ queryKey: ['transactions'] })
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleVoid = async (transaction: Transaction) => {
-    if (transaction.status === 'void') {
-      toast.info(`Tx #${transaction.id} sudah void`)
-      return
-    }
-    const confirmed = await confirm({
-      title: `Batalkan transaksi #${transaction.id}?`,
-      description:
-        'Stok akan dikembalikan otomatis dan audit log tercatat. Tindakan tidak bisa di-undo.',
-      confirmText: 'Ya, Batalkan',
-      tone: 'danger',
-    })
-    if (!confirmed) {
-      return
-    }
-    voidMutation.mutate(transaction.id)
-  }
-
-  // REV 2.5: scroll-to-Tx helper untuk audit badges. Cari node via data-tx-row
-  // attribute (DOM query lebih simple daripada ref Map untuk variable-length list).
-  const handleScrollToTx = (id: number) => {
-    // Multi-expand: tambahkan ke set (jangan ganti) supaya Tx asal tetap terbuka.
-    setExpandedIds((previousIds) => {
-      const nextIds = new Set(previousIds)
-      nextIds.add(id)
-      return nextIds
-    })
-    requestAnimationFrame(() => {
-      const node = document.querySelector(`[data-tx-row="${id}"]`)
-      if (node) node.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    })
-  }
-
-  const totalRevenue = transactions
-    .filter((transaction) => transaction.status === 'paid')
-    .reduce((sum, transaction) => sum + transaction.total, 0)
-
-  const applyTemplate = (key: TemplateKey) => {
-    const { from, to } = templateRange(key)
-    setFromDate(from)
-    setToDate(to)
-  }
-
-  // Template mana yang persis cocok dgn rentang aktif (untuk highlight chip). null
-  // bila user pakai tanggal manual yang tidak pas dgn template manapun.
-  const activeTemplate =
-    RANGE_TEMPLATES.find((template) => {
-      const range = templateRange(template.key)
-      return range.from === fromDate && range.to === toDate
-    })?.key ?? null
-
-  const isDefaultRange = fromDate === today && toDate === today
-  const activeFilterCount =
-    (filterStatus !== 'all' ? 1 : 0) +
-    (filterOrderType !== 'all' ? 1 : 0) +
-    (!isDefaultRange ? 1 : 0)
-
+  // Isi panel filter (chip rentang + tanggal Dari/Sampai + status + tipe). Dipakai dua
+  // tempat: kotak filter desktop dan panel geser mobile.
   const filterContent = (
     <div className="space-y-3">
-      {/* Quick template: rentang cepat mundur dari hari ini */}
+      {/* Rentang cepat (chip) */}
       <div className="flex flex-wrap gap-2">
-        {RANGE_TEMPLATES.map((template) => (
+        {DATE_RANGE_TEMPLATES.map((template) => (
           <Button
             key={template.key}
-            variant={activeTemplate === template.key ? 'primary' : 'outline'}
+            variant={history.activeTemplate === template.key ? 'primary' : 'outline'}
             size="sm"
-            onClick={() => applyTemplate(template.key)}
+            onClick={() => history.applyTemplate(template.key)}
           >
             {template.label}
           </Button>
@@ -277,28 +86,28 @@ export default function HistoryPage() {
         <Input
           label="Dari"
           type="date"
-          value={fromDate}
-          max={toDate}
-          onChange={(event) => setFromDate(event.target.value)}
+          value={history.fromDate}
+          max={history.toDate}
+          onChange={(event) => history.setFromDate(event.target.value)}
         />
         <Input
           label="Sampai"
           type="date"
-          value={toDate}
-          min={fromDate}
-          onChange={(event) => setToDate(event.target.value)}
+          value={history.toDate}
+          min={history.fromDate}
+          onChange={(event) => history.setToDate(event.target.value)}
         />
         <Combobox
           label="Status"
-          value={filterStatus}
-          onValueChange={(value) => setFilterStatus(value as TransactionStatus | 'all')}
+          value={history.filterStatus}
+          onValueChange={(value) => history.setFilterStatus(value as TransactionStatus | 'all')}
           options={STATUS_OPTIONS}
           searchPlaceholder="Cari status..."
         />
         <Combobox
           label="Tipe Order"
-          value={filterOrderType}
-          onValueChange={(value) => setFilterOrderType(value as OrderType | 'all')}
+          value={history.filterOrderType}
+          onValueChange={(value) => history.setFilterOrderType(value as OrderType | 'all')}
           options={ORDER_TYPE_OPTIONS}
           searchPlaceholder="Cari tipe..."
         />
@@ -311,9 +120,9 @@ export default function HistoryPage() {
       title="Riwayat Transaksi"
       subtitle={
         <>
-          {transactions.length} transaksi · total dibayar{' '}
+          {history.transactions.length} transaksi · total dibayar{' '}
           <span className="font-medium text-neutral-900 tabular-nums">
-            {formatCurrency(totalRevenue)}
+            {formatCurrency(history.totalRevenue)}
           </span>
         </>
       }
@@ -325,7 +134,7 @@ export default function HistoryPage() {
             leftIcon={<Filter className="w-4 h-4" />}
             onClick={() => setFilterSheetOpen(true)}
           >
-            Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            Filter{history.activeFilterCount > 0 ? ` (${history.activeFilterCount})` : ''}
           </Button>
         ) : undefined
       }
@@ -338,9 +147,9 @@ export default function HistoryPage() {
         )}
 
         {/* List */}
-        {isLoading ? (
+        {history.isLoading ? (
           <Skeleton className="h-64" />
-        ) : transactions.length === 0 ? (
+        ) : history.transactions.length === 0 ? (
           <EmptyState
             icon={<Receipt />}
             title="Tidak ada transaksi"
@@ -348,17 +157,17 @@ export default function HistoryPage() {
           />
         ) : (
           <div className="bg-white rounded-xl divide-y divide-neutral-100 border border-neutral-200/60 overflow-hidden">
-            {transactions.map((transaction) => (
+            {history.transactions.map((transaction) => (
               <TransactionRow
                 key={transaction.id}
                 transaction={transaction}
-                mergedSources={mergedFromMap.get(transaction.id) ?? []}
-                expanded={expandedIds.has(transaction.id)}
-                onToggle={() => toggleExpanded(transaction.id)}
-                onVoid={() => handleVoid(transaction)}
-                onPay={() => setPayTransaction(transaction)}
-                onScrollToTx={handleScrollToTx}
-                labelForMethod={labelForMethod}
+                mergedSources={history.mergedSourcesFor(transaction.id)}
+                expanded={history.isExpanded(transaction.id)}
+                onToggle={() => history.toggleExpanded(transaction.id)}
+                onVoid={() => history.handleVoid(transaction)}
+                onPay={() => history.setPayTransaction(transaction)}
+                onScrollToTx={history.handleScrollToTx}
+                labelForMethod={history.labelForMethod}
               />
             ))}
           </div>
@@ -378,12 +187,7 @@ export default function HistoryPage() {
                 variant="outline"
                 size="md"
                 fullWidth
-                onClick={() => {
-                  setFilterStatus('all')
-                  setFilterOrderType('all')
-                  setFromDate(today)
-                  setToDate(today)
-                }}
+                onClick={history.resetFilter}
               >
                 Reset
               </Button>
@@ -399,18 +203,14 @@ export default function HistoryPage() {
           </div>
         </Sheet>
 
-        {payTransaction && (
+        {history.payTransaction && (
           <PaymentModal
-            transactionId={payTransaction.id}
-            tableNumber={payTransaction.tableNumber ?? null}
+            transactionId={history.payTransaction.id}
+            tableNumber={history.payTransaction.tableNumber ?? null}
             candidateSourceIds={[]}
-            onClose={() => setPayTransaction(null)}
-            onSuccess={() => {
-              setPayTransaction(null)
-              // Key komposit ['transactions',date,status,type] kena prefix-invalidate dari
-              // ['transactions'] → baris flip dari 'open' ke 'paid'.
-              queryClient.invalidateQueries({ queryKey: ['transactions'] })
-            }}
+            allowCombine={history.payAllowCombine}
+            onClose={() => history.setPayTransaction(null)}
+            onSuccess={history.handlePaymentSuccess}
           />
         )}
     </Page>
@@ -436,10 +236,19 @@ function TransactionRow({
   /** Buka PaymentModal untuk Tx open ini (dibayar lewat Riwayat). */
   onPay: () => void
   onScrollToTx: (id: number) => void
-  /** REV 2.6: lookup label dari master payment_methods (fallback uppercase code). */
+  /** Cari label metode bayar dari kodenya (kalau tak ketemu, pakai kode huruf besar). */
   labelForMethod: (code: string) => string
 }) {
-  const canVoid = transaction.status !== 'void'
+  // Izin batalkan tergantung status + role:
+  //  - order belum dibayar (open) -> waiter atau owner (kasir tidak boleh)
+  //  - order sudah dibayar (paid) -> owner saja
+  const { user } = useAuthStore()
+  const role = user?.role
+  const canVoidByRole =
+    transaction.status === 'paid'
+      ? role === 'owner'
+      : role === 'waiter' || role === 'owner'
+  const canVoid = transaction.status !== 'void' && canVoidByRole
   // Bayar hanya untuk Tx open yang BUKAN merge-source (source dibayar via parent —
   // konsisten dgn cascade addPayment). Merge target & single tetap bisa dibayar.
   const canPay = transaction.status === 'open' && transaction.mergedIntoId === null
@@ -466,9 +275,8 @@ function TransactionRow({
     })
   }
 
-  // REV 2.5: payments display - iterate transaction.payments[] supaya support split tender.
-  // Single tender (1 slice) tampil compact "Tunai" / "EDC BCA". Multi-slice tampil
-  // comma-separated "Tunai + QRIS". Bank dipisah spasi setelah method label.
+  // Susun teks pembayaran dari daftar pembayaran. Satu kali bayar tampil ringkas
+  // ("Tunai" / "EDC BCA"); kalau dicicil beberapa metode tampil "Tunai + QRIS".
   const paymentsLabel = transaction.payments.length > 0
     ? transaction.payments
         .map((payment) => (payment.bank ? `${labelForMethod(payment.method)} ${payment.bank}` : labelForMethod(payment.method)))
@@ -522,9 +330,8 @@ function TransactionRow({
           </div>
           <div className="text-right shrink-0">
             {isMergedSource ? (
-              // REV 2.5: source Tx post-merge - total=0 setelah cascade pembayaran di
-              // parent. Tampilkan label jelas "Digabung" supaya user tidak bingung
-              // kira-kira Tx ini terhapus atau masih belum bayar.
+              // Pesanan yang sudah digabung ke meja lain: totalnya 0 (dibayar di pesanan
+              // tujuan). Tampilkan label "Digabung" supaya tidak terlihat seperti belum bayar.
               <p className="font-medium text-neutral-500 italic text-body-sm">Digabung</p>
             ) : (
               <p className="font-semibold text-neutral-900 tabular-nums">
@@ -567,7 +374,7 @@ function TransactionRow({
 
       {expanded && (
         <div className="px-3 sm:px-4 pb-4 pl-9 sm:pl-10 -mt-1 space-y-3">
-          {/* REV 2.5: audit badges merge - clickable scroll-to-Tx target. */}
+          {/* Label gabungan yang bisa diklik untuk melompat ke pesanan terkait. */}
           {hasMergeRelation && (
             <div className="flex flex-wrap items-center gap-2">
               {isMergedTarget && (
@@ -650,8 +457,7 @@ function TransactionRow({
               </div>
             </div>
 
-            {/* REV 2.5: payments breakdown - tampil di expanded body untuk split tender
-                detail (header cuma compact summary). */}
+            {/* Rincian tiap pembayaran (untuk pesanan yang dibayar dicicil). */}
             {transaction.payments.length > 0 && (
               <div className="mt-3 pt-3 border-t border-neutral-100">
                 <p className="text-label text-neutral-600 mb-1.5">
@@ -688,9 +494,8 @@ function TransactionRow({
 /** Satu baris item di expanded detail. Dipakai untuk item milik Tx sendiri maupun
  *  item dari Tx source yang digabung (merge target).
  *
- *  REV 2.10: tampilkan varian + selections (slot paket + free-preference). Legacy
- *  subOptionsSelected dipertahankan sebagai fallback untuk row historis yang tidak
- *  punya selections (pre-REV 2.10). */
+ *  Menampilkan varian + pilihan (slot paket + preferensi). Cara lama
+ *  (subOptionsSelected) dipakai sebagai cadangan untuk data transaksi lama. */
 function ItemLine({ item }: { item: Transaction['items'][number] }) {
   const selections = item.selections ?? []
   const slotChoices = selections.filter((selection) => !selection.isPreference)
@@ -702,11 +507,11 @@ function ItemLine({ item }: { item: Transaction['items'][number] }) {
       <span className="min-w-0">
         {item.menuName}{' '}
         <span className="text-neutral-500 tabular-nums">× {item.qty}</span>
-        {/* REV 2.10: label varian (mis. "Paha · Bakar") */}
+        {/* Label varian (mis. "Paha · Bakar") */}
         {item.variantLabel && (
           <span className="ml-1.5 text-caption text-primary-700">{item.variantLabel}</span>
         )}
-        {/* REV 2.10: slot paket (chosenLabel per groupOrSlotLabel) */}
+        {/* Pilihan tiap slot paket */}
         {slotChoices.length > 0 && (
           <span className="mt-0.5 flex flex-wrap gap-1">
             {slotChoices.map((selection, index) => (
@@ -716,7 +521,7 @@ function ItemLine({ item }: { item: Transaction['items'][number] }) {
             ))}
           </span>
         )}
-        {/* REV 2.10: free-preference (mis. "Suhu: Dingin") */}
+        {/* Preferensi (mis. "Suhu: Dingin") */}
         {preferences.length > 0 && (
           <span className="mt-0.5 flex flex-wrap gap-1">
             {preferences.map((selection, index) => (
@@ -726,7 +531,7 @@ function ItemLine({ item }: { item: Transaction['items'][number] }) {
             ))}
           </span>
         )}
-        {/* LEGACY fallback: subOptionsSelected hanya kalau tidak ada selections REV 2.10. */}
+        {/* Cadangan untuk data lama: pakai subOptionsSelected kalau tidak ada pilihan baru. */}
         {!hasSelections && item.subOptionsSelected && (
           <span className="ml-1.5 text-caption text-primary-700">
             ({Object.values(item.subOptionsSelected).join(', ')})

@@ -1,10 +1,10 @@
-// PeriodControl REV 2.13 - pemilih periode dashboard owner.
-// Preset cepat (Hari ini / Kemarin / Minggu ini / Bulan / Tahun) + rentang Custom.
-// Emit OwnerReportQuery; preset Kemarin/Minggu ini dipetakan ke period='custom'
-// dengan tanggal KALENDER lokal device (aproksimasi business-day, cukup utk resto kecil).
+// Pemilih periode untuk laporan pemilik.
+// Pilihan cepat (Hari ini / Kemarin / Minggu ini / Bulan / Tahun) + rentang bebas.
+// Tanggalnya memakai kalender lokal perangkat — cukup akurat untuk warung kecil.
 import { useState } from 'react'
 import { Calendar } from 'lucide-react'
 import { Tabs, Input, Button } from '@/design-system/primitives'
+import { localISODate, addDays } from '@/lib/dateRange'
 import type { OwnerReportQuery } from '@/services/dashboardService'
 
 type Preset = 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom'
@@ -18,18 +18,6 @@ const PRESET_ITEMS = [
   { value: 'custom', label: 'Custom' },
 ]
 
-// --- date helpers (kalender lokal device) ---
-function localISODate(date: Date): string {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date)
-  result.setDate(result.getDate() + days)
-  return result
-}
 /** Default dashboard owner: "Minggu Ini" = 7 hari terakhir (hari ini − 6 → hari
  *  ini, SELALU 7 hari penuh apa pun harinya). Dipakai oleh preset "Minggu Ini"
  *  sekaligus initial state OwnerDashboard supaya chip & data konsisten. */
