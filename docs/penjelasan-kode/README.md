@@ -13,6 +13,10 @@ Tujuannya menjawab pertanyaan yang sering bikin pusing:
 | File | Isi |
 |------|-----|
 | [halaman-pos.md](halaman-pos.md) | **Pengantar** halaman /pos — gaya santai, dari pilih menu → keranjang → simpan → bayar. **Mulai dari sini.** |
+| [ALUR-DATA-POS.md](ALUR-DATA-POS.md) | **Jejak data antar file (detail lengkap)** di /pos: Menu → Stok → Keranjang, termasuk pengecekan stok & kapan stok DB berkurang/bertambah. Pembayaran menyusul. |
+| [ALUR-CART-PEMBAYARAN.md](ALUR-CART-PEMBAYARAN.md) | **Konsep status meja** (kosong/terisi/dibayar-sebagian/digabung) — kenapa status meja "dihitung", bukan disimpan. |
+| [GABUNG-MEJA-DAN-ATURAN-BAYAR.md](GABUNG-MEJA-DAN-ATURAN-BAYAR.md) | **Gabung meja & aturan pembayaran** — kenapa pesanan meja lain yang digabung bisa ikut tampil di keranjang (lewat `mergedIntoId`), dan aturan bayar (mis. meja yang sudah dibayar sebagian tidak boleh digabung). |
+| [DAFTAR-TUNGGU.md](DAFTAR-TUNGGU.md) | **Daftar Tunggu meja** — fitur tambahan saat semua meja penuh: catat nama + jumlah orang, tombol Panggil/Batal per antrian. Termasuk **bekal jawaban sidang** (kenapa bukan reservasi, fungsi jumlah orang, dll). |
 | [pos-detail-lengkap.md](pos-detail-lengkap.md) | **Referensi lengkap** /pos end-to-end: full stack, peta component, model database + relasi, daftar endpoint (route→controller→service→tabel), alur per skenario sampai ke nama fungsi, dan indeks nama lengkap. |
 
 > Halaman lain (Riwayat, Tutup Kasir, Menu, Stok, dll) menyusul. Mulai dari `/pos` dulu
