@@ -1,23 +1,16 @@
-// REV 2.3 shift-decoupling: standalone dialog buka kasir. Dipakai oleh CashierDashboard
-// dan POSPage saat kasir login + belum ada shift aktif system-wide.
-// Permission: caller WAJIB pastikan user.role === 'cashier' sebelum render (per matrix
-// REV 2.3 - buka shift kasir-only, owner/waiter tidak punya CTA).
+// Jendela "Buka Kasir" yang berdiri sendiri. Dipakai Beranda Kasir & halaman POS saat
+// kasir login tapi belum ada shift yang terbuka. Hanya untuk kasir (pemanggil yang
+// memastikan perannya).
 //
-// REV 2.x window-aware: tipe shift yang boleh dibuka diatur oleh jendela jam owner
-// (advisory di client via canOpenClient; backend tetap authority). Fail-closed kalau
-// settings belum termuat. Saat sudah ada shift terbuka (kasir manapun), dialog jadi
-// alur SERAH-TERIMA: tutup shift berjalan (mode handover) lalu buka shift baru.
+// Tipe shift yang boleh dibuka mengikuti jam operasional yang diatur pemilik (server
+// tetap penentu akhir). Kalau sudah ada shift terbuka, jendela ini berubah jadi alur
+// SERAH-TERIMA: tutup shift berjalan dulu, lalu buka shift baru.
 
-import { useState, useEffect, useRef, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Sun, Moon } from 'lucide-react'
-import { shiftService, type OpenShiftPayload } from '@/services/shiftService'
-import { settingsService } from '@/services/settingsService'
-import { canOpenClient } from '@/lib/shiftWindow'
-import type { Shift, ShiftType } from '@/types'
+import { useOpenShift } from '@/hooks/useOpenShift'
+import type { Shift } from '@/types'
 import { cn } from '@/lib/utils'
 import { Dialog, Button, Input } from '@/design-system/primitives'
-import { useToast } from '@/design-system/hooks/useToast'
 
 export interface OpenShiftDialogProps {
   onClose: () => void
@@ -28,153 +21,14 @@ export interface OpenShiftDialogProps {
 }
 
 export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] }: OpenShiftDialogProps) {
-  const toast = useToast()
-  const queryClient = useQueryClient()
+  // Semua "otak" buka kasir / serah-terima ada di connector useOpenShift. Dialog ini
+  // hanya menampilkan + meneruskan klik.
+  const shift = useOpenShift(activeShifts, onSuccess)
 
-  // Settings (jendela jam shift) + shift hari ini untuk cek pagiOpenedToday.
-  const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: settingsService.get, refetchOnMount: 'always' })
-  const today = new Date().toISOString().slice(0, 10)
-  const todayShiftsQuery = useQuery({
-    queryKey: ['shifts', 'byDate', today],
-    queryFn: () => shiftService.listShifts({ date: today }),
-    refetchOnMount: 'always',
-  })
-
-  const settings = settingsQuery.data
-  const hasOpenShift = activeShifts.length > 0
-  const pagiOpenedToday = (todayShiftsQuery.data ?? []).some((shift) => shift.type === 'pagi')
-
-  // Modal hari itu = modal shift TERAKHIR yang dibuka (single value, bukan dijumlah).
-  // Dipakai untuk pre-fill: buka pertama field kosong; buka ulang/serah-terima ter-isi
-  // angka modal berjalan supaya tinggal konfirmasi (atau diedit kalau perlu koreksi).
-  const todayShifts = todayShiftsQuery.data ?? []
-  const hasShiftToday = todayShifts.length > 0
-  const todayModal = hasShiftToday
-    ? [...todayShifts].sort((shiftA, shiftB) => shiftB.createdAt.localeCompare(shiftA.createdAt))[0]!.openingCash
-    : 0
-
-  // Advisory openable; fail-closed (false) ketika settings belum termuat.
-  const openable = (shiftType: ShiftType) =>
-    settings ? canOpenClient({ type: shiftType, settings, hasOpenShift, pagiOpenedToday }) : false
-  // Untuk alur serah-terima shift berjalan akan ditutup dulu → evaluasi hasOpenShift:false.
-  const openableForHandover = (shiftType: ShiftType) =>
-    settings ? canOpenClient({ type: shiftType, settings, hasOpenShift: false, pagiOpenedToday }) : false
-
-  const pagiOk = openable('pagi')
-  const malamOk = openable('malam')
-  const anyOpenable = pagiOk || malamOk
-
-  // Pemilih tipe untuk dipakai UI: alur normal pakai openable, alur handover pakai openableForHandover.
-  const typeSelectable = (shiftType: ShiftType) => (hasOpenShift ? openableForHandover(shiftType) : openable(shiftType))
-
-  const [type, setType] = useState<ShiftType>('pagi')
-  const [openingCash, setOpeningCash] = useState('')
-
-  // Auto-select tipe yang valid sesuai jendela jam (+ apakah ini alur handover).
-  useEffect(() => {
-    if (!settings) return
-    if (typeSelectable('pagi')) setType('pagi')
-    else if (typeSelectable('malam')) setType('malam')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, hasOpenShift, pagiOpenedToday])
-
-  // Pre-fill modal dengan modal hari berjalan saat buka ulang/serah-terima (sekali),
-  // supaya kasir tinggal konfirmasi angka yang sama atau mengoreksinya.
-  const prefilledRef = useRef(false)
-  useEffect(() => {
-    if (prefilledRef.current) return
-    if (hasShiftToday && openingCash === '') {
-      setOpeningCash(String(todayModal))
-      prefilledRef.current = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasShiftToday, todayModal])
-
-  const amount = Number(openingCash)
-  const openingCashValid = openingCash !== '' && Number.isFinite(amount) && amount >= 0
-
-  const openMutation = useMutation({
-    mutationFn: (payload: OpenShiftPayload) => shiftService.openShift(payload),
-    onSuccess: () => {
-      toast.success('Shift berhasil dibuka')
-      queryClient.invalidateQueries({ queryKey: ['shifts', 'active'] })
-      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
-      onSuccess()
-    },
-    onError: (error: Error) => toast.error(error.message || 'Gagal membuka shift'),
-  })
-
-  const handoverMutation = useMutation({
-    mutationFn: async (payload: { type: ShiftType; openingCash: number }) => {
-      const activeShift = activeShifts[0]
-      if (activeShift) {
-        await shiftService.closeShift(activeShift.id, 'handover')
-      }
-      return shiftService.openShift(payload)
-    },
-    onSuccess: () => {
-      toast.success('Serah-terima berhasil')
-      queryClient.invalidateQueries({ queryKey: ['shifts', 'active'] })
-      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
-      onSuccess()
-    },
-    onError: (error: Error) => toast.error(error.message || 'Gagal serah-terima shift'),
-  })
-
-  const busy = openMutation.isPending || handoverMutation.isPending
-
-  const handleSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    if (!openingCashValid) {
-      toast.error('Modal awal tidak valid')
-      return
-    }
-    if (hasOpenShift) {
-      if (!openableForHandover(type)) {
-        toast.error('Tipe shift di luar jam untuk serah-terima')
-        return
-      }
-      handoverMutation.mutate({ type, openingCash: amount })
-      return
-    }
-    if (!openable(type)) {
-      toast.error('Tipe shift di luar jam')
-      return
-    }
-    openMutation.mutate({ type, openingCash: amount })
-  }
-
-  // Caption alasan tombol tipe disabled.
-  const disabledReason = (shiftType: ShiftType): string | undefined => {
-    if (typeSelectable(shiftType)) {
-      return undefined
-    }
-    if (!settings) {
-      return 'memuat…'
-    }
-    // Alur handover: shift berjalan ditutup dulu, jadi alasan satu-satunya = di luar jam.
-    if (hasOpenShift) {
-      return 'di luar jam'
-    }
-    return 'di luar jam'
-  }
-
-  // Footer: alur normal = tombol Buka Kasir; alur handover = tombol serah-terima.
-  const footer = settingsQuery.isLoading ? (
+  // Tombol bawah: saat memuat → nonaktif; selain itu tombol Buka Kasir / Serah-terima.
+  const footer = shift.settingsLoading ? (
     <Button variant="primary" size="md" fullWidth disabled>
       Memuat…
-    </Button>
-  ) : hasOpenShift ? (
-    <Button
-      type="submit"
-      form="open-shift-form"
-      variant="primary"
-      size="md"
-      fullWidth
-      loading={handoverMutation.isPending}
-      disabled={!settings || !openableForHandover(type) || busy || !openingCashValid}
-    >
-      Serah-terima: tutup &amp; buka {type === 'pagi' ? 'Pagi' : 'Malam'}
     </Button>
   ) : (
     <Button
@@ -183,10 +37,12 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
       variant="primary"
       size="md"
       fullWidth
-      loading={openMutation.isPending}
-      disabled={!settings || !openable(type) || busy || !openingCashValid || (!anyOpenable && !hasOpenShift)}
+      loading={shift.isSubmitting}
+      disabled={shift.submitDisabled}
     >
-      Buka Kasir
+      {shift.hasOpenShift
+        ? `Serah-terima: tutup & buka ${shift.type === 'pagi' ? 'Pagi' : 'Malam'}`
+        : 'Buka Kasir'}
     </Button>
   )
 
@@ -194,18 +50,18 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
     <Dialog
       open
       onOpenChange={(isOpen) => !isOpen && onClose()}
-      title={hasOpenShift ? 'Serah-terima Kasir' : 'Buka Kasir'}
+      title={shift.hasOpenShift ? 'Serah-terima Kasir' : 'Buka Kasir'}
       description={
-        hasOpenShift
+        shift.hasOpenShift
           ? 'Tutup shift berjalan lalu buka shift baru dengan modal awal cash.'
           : 'Pilih shift dan input modal awal cash.'
       }
       size="sm"
-      preventOutsideClose={busy}
+      preventOutsideClose={shift.isSubmitting}
       footer={footer}
     >
-      <form id="open-shift-form" onSubmit={handleSubmit} className="space-y-4">
-        {settingsQuery.isLoading ? (
+      <form id="open-shift-form" onSubmit={shift.handleSubmit} className="space-y-4">
+        {shift.settingsLoading ? (
           <div className="space-y-3" aria-busy>
             <div className="h-4 w-24 rounded bg-neutral-100" />
             <div className="grid grid-cols-2 gap-2">
@@ -221,14 +77,14 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
               <div className="grid grid-cols-2 gap-2">
                 {(['pagi', 'malam'] as const).map((shiftType) => {
                   const Icon = shiftType === 'pagi' ? Sun : Moon
-                  const active = type === shiftType
-                  const selectable = typeSelectable(shiftType)
-                  const reason = disabledReason(shiftType)
+                  const active = shift.type === shiftType
+                  const selectable = shift.typeSelectable(shiftType)
+                  const reason = shift.disabledReason(shiftType)
                   return (
                     <button
                       key={shiftType}
                       type="button"
-                      onClick={() => selectable && setType(shiftType)}
+                      onClick={() => selectable && shift.setType(shiftType)}
                       disabled={!selectable}
                       title={reason}
                       aria-pressed={active}
@@ -256,7 +112,7 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
               </div>
             </div>
 
-            {settings && !anyOpenable && !hasOpenShift ? (
+            {shift.settingsLoaded && !shift.anyOpenable && !shift.hasOpenShift ? (
               <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-body-sm text-neutral-600">
                 Di luar jam operasional - tidak ada shift yang bisa dibuka sekarang.
               </p>
@@ -266,15 +122,15 @@ export default function OpenShiftDialog({ onClose, onSuccess, activeShifts = [] 
               label="Modal Awal (Rp)"
               type="number"
               inputMode="numeric"
-              value={openingCash}
-              onChange={(event) => setOpeningCash(event.target.value)}
+              value={shift.openingCash}
+              onChange={(event) => shift.setOpeningCash(event.target.value)}
               min={0}
               step={1000}
               placeholder="125000"
               autoFocus
               required
               helper={
-                hasShiftToday
+                shift.hasShiftToday
                   ? 'Lanjut dari laci hari ini / edit kalau perlu koreksi.'
                   : 'Total uang cash di laci sebelum mulai shift.'
               }

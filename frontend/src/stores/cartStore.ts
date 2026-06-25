@@ -1,31 +1,27 @@
-// REV 2.3 cart store. Drop: isForceOrder, transactionId (POSPage handles per-session),
-// loadTransaction (per-session, tidak persist). Tambah: subOptionsSelected per CartItem,
-// orderType, tableNumber jadi nullable (null kalau takeaway).
+// ============================================================
+// cartStore — keranjang belanja yang dipakai bareng se-aplikasi
+// ============================================================
 //
-// REV 2.10: CartItem carry variantId/variantLabel + paketChoices + preferences.
-// addItem accept richer payload (variantId/variantLabel/paketChoices/preferences/
-// unitPrice). unitPrice override menu.price supaya subtotal pakai harga varian.
+// Tempat menyimpan isi keranjang kasir SEBELUM disimpan jadi pesanan: daftar item,
+// jenis pesanan (makan di tempat / bungkus), dan nomor meja. Isinya otomatis
+// tersimpan di browser, jadi keranjang tidak hilang saat halaman di-refresh.
 //
-// REV stok: addItem simpan stockUsage (konsumsi stok per unit, hasil resolve).
-// Merge item HANYA kalau signature penuh identik (menuId + variantId + paketChoices
-// deep-equal order-independent + preferences + notes + subOptionsSelected). Jadi
-// Paket C {Rawon, Teh} 2x → 1 row qty 2; tapi {Rawon, Teh} vs {Rawon, Air} → 2 row.
-// stockUsage TIDAK ikut signature (turunan dari selection → redundan).
+// Satu baris keranjang bisa membawa varian + pilihan paket. Dua item digabung jadi
+// satu baris (qty bertambah) HANYA kalau pilihannya sama persis. Contoh:
+//   - Paket {Rawon, Teh} ditambah 2x          → 1 baris, qty 2.
+//   - Paket {Rawon, Teh} vs {Rawon, Air Mineral} → 2 baris berbeda.
+// Pembanding "sama persis" itu dihitung oleh cartLineSignature di bawah.
 //
-// CATATAN HYDRATION: Zustand persist hydrate state lama dari localStorage via
-// Object.assign - kalau key di store baru bentrok dengan persisted value lama
-// (mis. fungsi vs number), value lama akan override. Untuk hindari ini:
-//   1. Computed helpers (subtotal, itemCount) DIEKSPOR sebagai standalone util,
-//      bukan property di state. Komponen pakai `cartSubtotal(useCartStore())`.
-//   2. Store name di-bump ke `pos-cart-v2` supaya cache REV 2 (yang punya field
-//      subtotal/total/transactionId) tidak di-hydrate ke shape baru.
+// Catatan teknis kecil (boleh dilewati): total & jumlah item sengaja dibuat fungsi
+// terpisah (cartSubtotal/cartItemCount di bawah), bukan disimpan di dalam store,
+// supaya tidak bentrok dengan data keranjang lama yang tersimpan di browser.
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { CartItem, OrderType } from '@/types'
 import { generateId } from '@/lib/utils'
 
-/** REV 2.10: opsi tambahan saat addItem - varian/paket/preference + unitPrice override. */
+/** Pilihan tambahan saat menambah item: varian / paket / preferensi + harga per unit. */
 interface AddItemOptions {
   variantId?: number | null
   variantLabel?: string | null
@@ -35,7 +31,7 @@ interface AddItemOptions {
   unitPrice?: number
   notes?: string
   qty?: number
-  /** REV stok: konsumsi stok per unit, hasil resolve saat ditambahkan. */
+  /** Stok yang dipakai per 1 unit item ini (sudah dihitung saat item ditambahkan). */
   stockUsage?: CartItem['stockUsage']
 }
 
@@ -68,16 +64,15 @@ interface CartState {
 
   // ---- Fungsi: reset ----
   clearCart: () => void
-  /// REV 2.4: hanya kosongkan items, tableNumber + orderType dipertahankan.
-  /// Dipakai POSPage saat user pindah meja - clear residue input tanpa reset
-  /// pilihan meja yang baru saja di-set user.
+  /// Kosongkan item-nya saja; meja & jenis pesanan tetap. Dipakai saat kasir pindah
+  /// meja supaya isian lama hilang tanpa mereset meja yang baru saja dipilih.
   clearItems: () => void
 }
 
 // Bikin 1 objek CartItem baru dari input addItem: isi field default + hitung subtotal awal.
 function makeCartItem(input: AddItemInput): CartItem {
   const qty = input.qty ?? 1
-  // REV 2.10: unitPrice override (varian) > price (menu base).
+  // Harga per unit: pakai harga varian kalau ada, kalau tidak pakai harga menu.
   const unitPrice = input.unitPrice ?? input.price
   return {
     id: generateId(),
@@ -110,11 +105,10 @@ type CartLineSignatureInput = {
   subOptionsSelected?: CartItem['subOptionsSelected']
 }
 
-/// Kanonik signature untuk 1 line cart. 2 item di-merge HANYA kalau signature-nya
-/// sama persis: menuId + variantId + paketChoices (deep, order-independent atas slot
-/// key) + preferences + notes + subOptionsSelected. stockUsage TIDAK ikut (turunan
-/// dari selection → redundan). Object dirakit eksplisit dengan key terurut supaya
-/// JSON.stringify deterministik (urutan insert tidak mempengaruhi hasil).
+/// "Sidik jari" satu baris keranjang. Dua item dianggap sama (boleh digabung) hanya
+/// kalau sidik jarinya sama persis: menu + varian + pilihan paket + preferensi +
+/// catatan. Urutan pilihan paket sengaja diurutkan dulu supaya {Teh, Rawon} dan
+/// {Rawon, Teh} tetap dihitung sama.
 export function cartLineSignature(item: CartLineSignatureInput): string {
   const paket = item.paketChoices ?? null
   const paketCanonical = paket
@@ -223,12 +217,15 @@ export const useCartStore = create<CartState>()(
 
       // Ganti tipe order (dineIn / takeaway).
       // Kalau pindah ke takeaway, nomor meja dikosongkan (takeaway tidak pakai meja).
-      setOrderType: (type) => {
+      setOrderType: (orderType) => {
         let nextTableNumber = get().tableNumber
-        if (type === 'takeaway') {
+        if (orderType === 'takeaway') {
           nextTableNumber = null
         }
-        set({ orderType: type, tableNumber: nextTableNumber })
+        set({
+          orderType,
+          tableNumber: nextTableNumber,
+        })
       },
 
       // Set nomor meja (untuk dineIn).
@@ -238,7 +235,11 @@ export const useCartStore = create<CartState>()(
 
       // Kosongkan keranjang TOTAL: item + tipe order + meja balik ke awal.
       clearCart: () => {
-        set({ items: [], orderType: 'dineIn', tableNumber: null })
+        set({
+          items: [],
+          orderType: 'dineIn',
+          tableNumber: null,
+        })
       },
 
       // Kosongkan item-nya saja; tipe order + meja DIPERTAHANKAN.
@@ -261,8 +262,9 @@ export const useCartStore = create<CartState>()(
 )
 
 // ============================================================
-// Computed selectors (extracted as standalone util - TIDAK di state karena
-// hydration persist bisa override function dengan value lama)
+// Hitungan turunan dari keranjang.
+// Sengaja dibuat fungsi terpisah (bukan disimpan di store) supaya tidak bentrok
+// dengan data keranjang lama yang tersimpan di browser.
 // ============================================================
 
 // Total harga semua item di keranjang.

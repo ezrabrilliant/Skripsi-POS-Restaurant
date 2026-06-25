@@ -1,7 +1,8 @@
-// REV 2.4 ActiveTakeawaysView - read-only render daftar takeaway open per-Tx
-// dengan tombol Bayar per row (owner + kasir only). Beda dari ActiveOrdersView
-// (dine-in): takeaway tidak punya konsep meja, tiap Tx independent - TIDAK
-// di-merge. Bayar per Tx individually.
+// ActiveTakeawaysView — tampilan daftar pesanan bungkus yang masih berjalan.
+//
+// Tiap pesanan bungkus digambar sebagai satu kartu, dengan tombol Bayar sendiri
+// (owner + kasir). Beda dari ActiveOrdersView (makan di tempat): bungkus tidak pakai
+// meja dan tidak digabung — tiap pesanan berdiri sendiri dan dibayar satu per satu.
 
 import { useState } from 'react'
 import { Package, Receipt, Trash2, Minus, Plus, Pencil, Check } from 'lucide-react'
@@ -11,18 +12,18 @@ import { Badge, Button, IconButton, Input } from '@/design-system/primitives'
 
 interface Props {
   takeaways: Transaction[]
-  /// Per-Tx pay handler. Render-conditional di parent (hidden untuk waiter).
-  onPay?: (tx: Transaction) => void
-  /// Apakah user boleh memproses payment (owner + kasir). Waiter false.
+  /// Bayar satu pesanan bungkus. Disembunyikan untuk waiter (diatur oleh parent).
+  onPay?: (takeaway: Transaction) => void
+  /// Apakah pengguna boleh memproses pembayaran (owner + kasir). Waiter false.
   canPay: boolean
   isSubmitting?: boolean
-  /// REV 2.4: callback hapus item dari Tx open. POSPage handle confirm + mutation.
-  onDeleteItem?: (txId: number, itemId: number, itemLabel: string) => void
-  /// REV 2.4: callback update qty item.
-  onUpdateQty?: (txId: number, itemId: number, newQty: number) => void
-  /// REV 2.4: callback update notes item.
-  onUpdateNotes?: (txId: number, itemId: number, newNotes: string) => void
-  /// Disable mutate button selama mutation berjalan.
+  /// Hapus item dari pesanan. Halaman yang konfirmasi + simpan ke server.
+  onDeleteItem?: (transactionId: number, itemId: number, itemLabel: string) => void
+  /// Ubah jumlah item.
+  onUpdateQty?: (transactionId: number, itemId: number, newQty: number) => void
+  /// Ubah catatan item.
+  onUpdateNotes?: (transactionId: number, itemId: number, newNotes: string) => void
+  /// Matikan tombol selama proses berjalan.
   isDeleting?: boolean
   isUpdating?: boolean
 }
@@ -46,10 +47,10 @@ export default function ActiveTakeawaysView({
 }: Props) {
   return (
     <div className="space-y-3">
-      {takeaways.map((tx) => (
+      {takeaways.map((takeaway) => (
         <TakeawayCard
-          key={tx.id}
-          tx={tx}
+          key={takeaway.id}
+          takeaway={takeaway}
           onPay={onPay}
           canPay={canPay}
           isSubmitting={isSubmitting}
@@ -65,7 +66,7 @@ export default function ActiveTakeawaysView({
 }
 
 function TakeawayCard({
-  tx,
+  takeaway,
   onPay,
   canPay,
   isSubmitting,
@@ -75,19 +76,19 @@ function TakeawayCard({
   isDeleting,
   isUpdating,
 }: {
-  tx: Transaction
-  onPay?: (tx: Transaction) => void
+  takeaway: Transaction
+  onPay?: (takeaway: Transaction) => void
   canPay: boolean
   isSubmitting?: boolean
-  onDeleteItem?: (txId: number, itemId: number, itemLabel: string) => void
-  onUpdateQty?: (txId: number, itemId: number, newQty: number) => void
-  onUpdateNotes?: (txId: number, itemId: number, newNotes: string) => void
+  onDeleteItem?: (transactionId: number, itemId: number, itemLabel: string) => void
+  onUpdateQty?: (transactionId: number, itemId: number, newQty: number) => void
+  onUpdateNotes?: (transactionId: number, itemId: number, newNotes: string) => void
   isDeleting?: boolean
   isUpdating?: boolean
 }) {
-  const time = TIME_FMT.format(new Date(tx.createdAt))
-  const itemCount = tx.items.length
-  const subtotalSum = tx.items.reduce((s, it) => s + it.subtotal, 0)
+  const time = TIME_FMT.format(new Date(takeaway.createdAt))
+  const itemCount = takeaway.items.length
+  const subtotalSum = takeaway.items.reduce((sum, item) => sum + item.subtotal, 0)
   const [editing, setEditing] = useState(false)
   const canEdit = !!(onDeleteItem || onUpdateQty || onUpdateNotes)
 
@@ -97,7 +98,7 @@ function TakeawayCard({
         <div className="flex items-center gap-2 min-w-0">
           <Package className="w-4 h-4 text-primary-700 shrink-0" />
           <span className="font-semibold text-body-sm text-neutral-900">
-            #{tx.id} Takeaway
+            #{takeaway.id} Takeaway
           </span>
           <span className="text-caption text-neutral-500 tabular-nums">· {time}</span>
         </div>
@@ -106,7 +107,7 @@ function TakeawayCard({
           {canEdit && (
             <button
               type="button"
-              onClick={() => setEditing((v) => !v)}
+              onClick={() => setEditing((isEditing) => !isEditing)}
               className={
                 editing
                   ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-caption font-medium bg-primary-600 text-white hover:bg-primary-700 transition-colors'
@@ -127,21 +128,21 @@ function TakeawayCard({
         </div>
       </header>
       <ul className="divide-y divide-neutral-200/60">
-        {tx.items.map((item) => (
+        {takeaway.items.map((item) => (
           <li key={item.id}>
             <TakeawayItem
               item={item}
               editing={editing}
               onDelete={
                 onDeleteItem
-                  ? () => onDeleteItem(tx.id, item.id, item.menuName)
+                  ? () => onDeleteItem(takeaway.id, item.id, item.menuName)
                   : undefined
               }
               onUpdateQty={
-                onUpdateQty ? (newQty) => onUpdateQty(tx.id, item.id, newQty) : undefined
+                onUpdateQty ? (newQty) => onUpdateQty(takeaway.id, item.id, newQty) : undefined
               }
               onUpdateNotes={
-                onUpdateNotes ? (newNotes) => onUpdateNotes(tx.id, item.id, newNotes) : undefined
+                onUpdateNotes ? (newNotes) => onUpdateNotes(takeaway.id, item.id, newNotes) : undefined
               }
               isDeleting={isDeleting}
               isUpdating={isUpdating}
@@ -165,7 +166,7 @@ function TakeawayCard({
           <Button
             variant="primary"
             size="sm"
-            onClick={() => onPay(tx)}
+            onClick={() => onPay(takeaway)}
             loading={isSubmitting}
             leftIcon={<Receipt className="w-4 h-4" />}
           >
@@ -187,7 +188,8 @@ function TakeawayItem({
   isUpdating,
 }: {
   item: TransactionItem
-  /// REV 2.4: edit mode toggle dari parent TakeawayCard.
+  /// Mode edit dari kartu bungkus. false = tampil ringkas; true = muncul +/- jumlah,
+  /// hapus, dan edit catatan.
   editing: boolean
   onDelete?: () => void
   onUpdateQty?: (newQty: number) => void
@@ -210,9 +212,9 @@ function TakeawayItem({
           </p>
           {item.subOptionsSelected && Object.keys(item.subOptionsSelected).length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1">
-              {Object.entries(item.subOptionsSelected).map(([k, v]) => (
-                <Badge key={k} tone="primary" variant="soft" size="sm">
-                  {v}
+              {Object.entries(item.subOptionsSelected).map(([optionLabel, optionValue]) => (
+                <Badge key={optionLabel} tone="primary" variant="soft" size="sm">
+                  {optionValue}
                 </Badge>
               ))}
             </div>
@@ -221,16 +223,18 @@ function TakeawayItem({
             <Input
               autoFocus
               defaultValue={item.notes ?? ''}
-              onBlur={(e) => {
-                onUpdateNotes(e.target.value)
+              onBlur={(event) => {
+                onUpdateNotes(event.target.value)
                 setEditingNotes(false)
               }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  onUpdateNotes((e.target as HTMLInputElement).value)
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  onUpdateNotes((event.target as HTMLInputElement).value)
                   setEditingNotes(false)
                 }
-                if (e.key === 'Escape') setEditingNotes(false)
+                if (event.key === 'Escape') {
+                  setEditingNotes(false)
+                }
               }}
               placeholder="Catatan (mis. kurang manis)"
               containerClassName="mt-2"

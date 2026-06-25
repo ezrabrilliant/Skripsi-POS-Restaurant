@@ -1,53 +1,44 @@
-// REV 2.10 VariantPickerModal - generic POS picker driven by menu.kind.
-// Menggantikan SubOptionsModal (paket berbasis nama → data-driven catalog layer).
+// VariantPickerModal — jendela untuk memilih varian/paket sebuah menu.
 //
-// 3 mode by menu.kind:
-//   - 'variant': 1 group block per optionGroup (ordered displayOrder), pilih 1 opsi
-//     per group. Grup affectsVariant=true menentukan MenuVariant (match by optionId set
-//     EXACT). Grup affectsVariant=false = free-preference (mis. Suhu) - tidak pengaruh
-//     varian, dikumpulkan jadi preferences[]. Confirm disabled sampai semua grup terisi
-//     dan ada varian yang match. Harga live = varian yang match.
-//   - 'paket': komponen fixed read-only (label + qty); tiap komponen choice = group block
-//     dari choiceOptions (pilih 1). Kalau targetMenu opsi adalah kind=variant, buka
-//     VariantPickerModal NESTED untuk capture sub-varian. Bentuk paketChoices
-//     { [slotLabel]: { targetMenuId, variantId?, chosenLabel } }. unitPrice = paket base.
-//   - 'simple': biasanya tidak dibuka (MenuGrid addItem langsung). Kalau dibuka, confirm
-//     dengan { menuId, unitPrice: menu.price, displayLabel: menu.name }.
+// Tampilannya menyesuaikan jenis menu:
+//   - "varian": tampilkan grup-grup pilihan (mis. Bagian: Dada/Paha, Cara masak:
+//     Goreng/Bakar). Pilih 1 per grup; kombinasinya menentukan varian + harganya. Grup
+//     yang tidak mempengaruhi varian (mis. Suhu: Panas/Dingin) hanya dicatat sebagai
+//     preferensi. Tombol simpan aktif setelah semua grup terisi & ada varian yang cocok.
+//   - "paket": komponen tetap ditampilkan apa adanya; tiap slot pilihan = satu grup.
+//     Kalau opsi slot mengarah ke menu varian, buka jendela varian KECIL (nested) untuk
+//     memilih variannya. Hasilnya: pilihan per slot.
+//   - "biasa": jarang dibuka; kalau dibuka, langsung konfirmasi.
 //
-// Kalau menu tidak punya nested catalog (optionGroups/variants/paketComponents
-// undefined), fetch menuService.detail(menu.id) via React Query + loading state.
-//
-// Tone/typography mengikuti SubOptionsModal lama + PaymentModal: Dialog primitive,
-// button grid min-h-[44px], text-label group header, footer Button primary fullWidth.
+// Kalau data pilihan menu belum lengkap, diambil dulu lewat hook useMenuDetail.
 
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { Check } from 'lucide-react'
 import type { Menu, MenuVariant, TransactionItem } from '@/types'
-import { menuService } from '@/services/menuService'
 import { resolveStockUsage } from '@/lib/stock'
 import { useStock } from '@/hooks/useStock'
+import { useMenuDetail } from '@/hooks/useMenuDetail'
 import { formatCurrency, cn } from '@/lib/utils'
 import { Dialog, Button, Skeleton } from '@/design-system/primitives'
 
-/** REV 2.10: hasil VariantPickerModal yang dikirim ke parent (POSPage → addItem). */
+/** Hasil pilihan dari jendela ini, dikirim ke halaman (lalu masuk keranjang). */
 export interface VariantPickResult {
   menuId: number
-  /** Harga per unit untuk cart line (varian = varian.price; paket = base; simple = menu.price). */
+  /** Harga per unit untuk baris keranjang (varian = harga varian; paket = harga dasar; biasa = harga menu). */
   unitPrice: number
-  /** Label display di cart row. */
+  /** Teks yang tampil di baris keranjang. */
   displayLabel: string
-  /** Set untuk menu varian. */
+  /** Diisi untuk menu varian. */
   variantId?: number | null
   variantLabel?: string | null
-  /** Set untuk menu paket - 1 entry per slot choice. */
+  /** Diisi untuk menu paket - satu entri per slot pilihan. */
   paketChoices?: Record<
     string,
     { targetMenuId: number; variantId?: number | null; chosenLabel: string }
   >
-  /** Free-preference (grup affectsVariant=false). */
+  /** Preferensi (grup yang tidak mempengaruhi varian, mis. suhu). */
   preferences?: { groupLabel: string; chosenLabel: string }[]
-  /** REV no-negative-stock: konsumsi stok per unit (resolveStockUsage). */
+  /** Pemakaian stok per unit (untuk menjaga stok tak minus). */
   stockUsage?: { menuId: number; qty: number }[]
 }
 
@@ -55,13 +46,13 @@ interface Props {
   menu: Menu
   onConfirm: (result: VariantPickResult) => void
   onClose: () => void
-  /** REV 2.14: item tersimpan yang sedang diedit → seed pilihan awal (pre-fill). */
+  /** Item tersimpan yang sedang diedit -> dipakai mengisi pilihan awal. */
   initialItem?: TransactionItem
-  /** REV 2.14: label tombol confirm. Default "Tambah ke Pesanan"; edit pakai "Simpan Perubahan". */
+  /** Teks tombol konfirmasi. Default "Tambah ke Pesanan"; saat edit "Simpan Perubahan". */
   confirmLabel?: string
 }
 
-/** Cek apakah catalog layer sudah ter-include di menu (list pakai menuDetailInclude). */
+/** Cek apakah data pilihan (grup opsi + varian + komponen paket) sudah ikut di menu. */
 function hasCatalog(menu: Menu): boolean {
   return (
     menu.optionGroups !== undefined &&
@@ -71,24 +62,19 @@ function hasCatalog(menu: Menu): boolean {
 }
 
 export default function VariantPickerModal({ menu, onConfirm, onClose, initialItem, confirmLabel }: Props) {
-  // Kalau menu list belum bawa nested catalog, fetch detail. Umumnya sudah ada
-  // (backend list pakai menuDetailInclude) → query disabled, langsung pakai menu prop.
+  // Kalau menu dari daftar belum membawa data pilihan, ambil detailnya. Biasanya sudah
+  // ada -> query dimatikan, langsung pakai menu yang dioper.
   const needsFetch = !hasCatalog(menu)
-  const { data: fetched, isLoading } = useQuery({
-    queryKey: ['menu', 'detail', menu.id],
-    queryFn: () => menuService.detail(menu.id),
-    enabled: needsFetch,
-  })
+  const { menu: fetchedMenu, isLoading } = useMenuDetail(menu.id, { enabled: needsFetch })
 
-  const resolved = needsFetch ? fetched : menu
+  const resolved = needsFetch ? fetchedMenu : menu
 
-  // REV no-negative-stock: semua jalur confirm lewat sini supaya stockUsage
-  // selalu terisi (resolveStockUsage dari resolved menu detail).
+  // Semua jalur konfirmasi lewat sini supaya pemakaian stok (stockUsage) selalu terisi.
   const handleConfirm = (result: VariantPickResult) =>
     onConfirm({
       ...result,
-      // PaketPicker sudah menghitung stockUsage (punya SKU hop varian) -> pakai apa adanya.
-      // Jalur varian/simple tidak set stockUsage -> hitung di sini dari resolved menu.
+      // Paket sudah menghitung stockUsage sendiri (tahu SKU variannya) -> pakai apa adanya.
+      // Jalur varian/biasa belum -> hitung di sini dari detail menu.
       stockUsage:
         result.stockUsage ??
         (resolved
@@ -125,10 +111,9 @@ export default function VariantPickerModal({ menu, onConfirm, onClose, initialIt
 }
 
 // ============================================================
-// PickerBody - render setelah catalog tersedia (resolved menu).
-// Footer button + content keduanya di dalam Dialog children supaya state
-// (selection) bisa drive enable/disable confirm. Footer Dialog tidak dipakai
-// karena butuh akses ke selection state - pakai sticky button di akhir body.
+// PickerBody - digambar setelah data pilihan menu tersedia.
+// Tombol konfirmasi ditaruh di dalam body (bukan footer Dialog) supaya bisa
+// aktif/nonaktif mengikuti pilihan yang sedang dibuat.
 // ============================================================
 
 function PickerBody({
@@ -150,7 +135,7 @@ function PickerBody({
   if (menu.kind === 'paket') {
     return <PaketPicker menu={menu} onConfirm={onConfirm} initialItem={initialItem} confirmLabel={confirmLabel} />
   }
-  // simple - jarang dibuka. Confirm langsung.
+  // biasa - jarang dibuka. Langsung konfirmasi.
   return (
     <div className="space-y-4">
       <p className="text-body-sm text-neutral-600">
@@ -165,8 +150,13 @@ function PickerBody({
           size="md"
           fullWidth
           onClick={() =>
-            onConfirm({ menuId: menu.id, unitPrice: menu.price, displayLabel: menu.name })
+            onConfirm({
+              menuId: menu.id,
+              unitPrice: menu.price,
+              displayLabel: menu.name,
+            })
           }
+           className={cn("text-white")}
         >
           {confirmLabel ?? 'Tambah ke Pesanan'}
         </Button>
@@ -176,7 +166,7 @@ function PickerBody({
 }
 
 // ============================================================
-// Option VariantPicker - untuk menu. Pilih opsi per grup, match ke varian.
+// OptionGrid - kumpulan tombol pilihan untuk satu grup.
 // ============================================================
 
 function OptionGrid({
@@ -184,8 +174,8 @@ function OptionGrid({
   selectedKey,
   onSelect,
 }: {
-  // stock = sisa stok SKU pilihan (null = tak di-track / tak dibatasi).
-  // disabled = pilihan tidak bisa dipilih (mis. stok habis).
+  // stock = sisa stok pilihan (null = tidak dilacak / tidak dibatasi).
+  // disabled = pilihan tak bisa dipilih (mis. stok habis).
   options: { key: string; label: string; sub?: string; stock?: number | null; disabled?: boolean }[]
   selectedKey: string | null
   onSelect: (key: string) => void
@@ -236,7 +226,7 @@ function OptionGrid({
 }
 
 // ============================================================
-// VariantPicker - menu kind=variant.
+// VariantPicker - untuk menu jenis "varian".
 // ============================================================
 
 function VariantPicker({
@@ -254,15 +244,15 @@ function VariantPicker({
     () => [...(menu.optionGroups ?? [])].sort((groupA, groupB) => groupA.displayOrder - groupB.displayOrder),
     [menu.optionGroups],
   )
-  // REV 2.10 P7: varian nonaktif (isActive=false) tidak boleh ikut matching/selection.
+  // Varian nonaktif tidak ikut dipilih/dicocokkan.
   const variants = useMemo(
     () => (menu.variants ?? []).filter((variant) => variant.isActive !== false),
     [menu.variants],
   )
 
   const stock = useStock()
-  // Sisa stok 1 varian (lewat stockTargetMenuId-nya), SUDAH dikurangi isi cart.
-  // null = tak dibatasi (nonStock / tak ada).
+  // Sisa stok 1 varian (lewat SKU stoknya), sudah dikurangi isi keranjang.
+  // null = tidak dibatasi (stok tak dilacak / tidak ada).
   const variantRemaining = (variant: MenuVariant): number | null => {
     if (variant.stockTargetMenuId == null) {
       return null
@@ -270,9 +260,9 @@ function VariantPicker({
     return stock.remainingForMenu(variant.stockTargetMenuId)
   }
 
-  // REV 2.14: pre-fill dari item tersimpan. Grup affectsVariant diisi dari
-  // variant.optionIds; grup free-preference dari selections isPreference=true
-  // (cocokkan nama grup + label opsi). Dihitung sekali (mount).
+  // Isi pilihan awal dari item yang sedang diedit: grup penentu varian diisi dari varian
+  // tersimpan; grup preferensi dari catatan pilihan (cocokkan nama grup + label opsi).
+  // Dihitung sekali saat jendela dibuka.
   const initialSelection = useMemo<Record<number, number>>(() => {
     const selectionByGroupId: Record<number, number> = {}
     if (!initialItem) return selectionByGroupId
@@ -315,8 +305,8 @@ function VariantPicker({
     setSelection((previousSelection) => ({ ...previousSelection, [groupId]: optionId }))
   }
 
-  // Resolve matched variant: set chosen optionId dari grup affectsVariant=true
-  // harus EXACT EQUAL dengan variant.optionIds set.
+  // Cari varian yang cocok: kumpulan opsi terpilih dari grup penentu varian harus
+  // SAMA PERSIS dengan daftar opsi milik suatu varian.
   const matchedVariant: MenuVariant | null = useMemo(() => {
     const variantGroups = groups.filter((group) => group.affectsVariant)
     // Semua grup affectsVariant harus sudah dipilih.
@@ -338,14 +328,20 @@ function VariantPicker({
     )
   }, [groups, variants, selection])
 
-  // Preferences dari grup affectsVariant=false.
+  // Preferensi dari grup yang tidak mempengaruhi varian.
   const preferences = useMemo(() => {
     return groups
       .filter((group) => !group.affectsVariant)
       .map((group) => {
         const optionId = selection[group.id]
         const option = group.options.find((candidate) => candidate.id === optionId)
-        return option ? { groupLabel: group.name, chosenLabel: option.label } : null
+        if (!option) {
+          return null
+        }
+        return {
+          groupLabel: group.name,
+          chosenLabel: option.label,
+        }
       })
       .filter((preference): preference is { groupLabel: string; chosenLabel: string } => preference !== null)
   }, [groups, selection])
@@ -354,14 +350,14 @@ function VariantPicker({
   const allGroupsChosen = groups.every(
     (group) => group.options.length === 0 || selection[group.id] !== undefined,
   )
-  // Gate stok: varian hasil match tidak boleh sold out (sisa <= 0). Ini juga menangkap
-  // varian multi-grup yang tak bisa di-cap per-opsi di bawah.
+  // Pengaman stok: varian hasil pilihan tak boleh habis. Ini juga menangkap varian
+  // multi-grup yang sisa stoknya tak bisa dicek per-opsi di bawah.
   const matchedRemaining = matchedVariant ? variantRemaining(matchedVariant) : null
   const matchedSoldOut = matchedRemaining !== null && matchedRemaining <= 0
   const canConfirm = allGroupsChosen && matchedVariant !== null && !matchedSoldOut
 
-  // Per-opsi sisa stok HANYA untuk grup-varian tunggal (1 opsi = 1 varian). Kombinasi
-  // multi-grup tak bisa dipetakan per-opsi -> diserahkan ke gate tombol di atas.
+  // Sisa stok per-opsi HANYA untuk grup-varian tunggal (1 opsi = 1 varian). Kombinasi
+  // banyak grup tak bisa dipetakan per-opsi -> diserahkan ke pengaman tombol di atas.
   const affectsVariantGroups = groups.filter((group) => group.affectsVariant)
   const singleVariantGroupId = affectsVariantGroups.length === 1 ? affectsVariantGroups[0]!.id : null
   const optionRemaining = (groupId: number, optionId: number): number | null => {
@@ -409,14 +405,14 @@ function VariantPicker({
         </div>
       ))}
 
-      {/* Harga live varian yang match */}
+      {/* Harga varian yang cocok, tampil langsung */}
       <div className="flex items-baseline justify-between border-t border-neutral-200 pt-3">
         <span className="text-body-sm text-neutral-600">Harga</span>
         <span className="text-title font-semibold text-neutral-900 tabular-nums">
           {matchedVariant ? formatCurrency(matchedVariant.price) : '-'}
         </span>
       </div>
-      {/* REV 2.10 P7: semua grup terpilih tapi tidak ada varian AKTIF yang match. */}
+      {/* Semua grup terpilih tapi tak ada varian aktif yang cocok. */}
       {!matchedVariant && allGroupsChosen && (
         <p className="text-caption text-warning-700">Kombinasi ini tidak tersedia</p>
       )}
@@ -430,6 +426,7 @@ function VariantPicker({
         fullWidth
         disabled={!canConfirm}
         onClick={handleConfirm}
+        className={cn("text-white")}
       >
         {confirmLabel ?? 'Tambah ke Pesanan'}
       </Button>
@@ -438,7 +435,7 @@ function VariantPicker({
 }
 
 // ============================================================
-// PaketPicker - menu kind=paket.
+// PaketPicker - untuk menu jenis "paket".
 // ============================================================
 
 function PaketPicker({
@@ -461,9 +458,9 @@ function PaketPicker({
 
   const stock = useStock()
 
-  // REV 2.14: pre-fill dari item tersimpan. Untuk tiap slot choice, cocokkan
-  // selection tersimpan (label slot + label opsi) → set opsi terpilih; seed
-  // subPicks dari targetVariantId bila ada (caption varian best-effort = chosenLabel).
+  // Isi pilihan awal dari item yang sedang diedit: untuk tiap slot, cocokkan pilihan
+  // tersimpan (label slot + label opsi) -> set opsi terpilih; kalau opsinya varian,
+  // isi juga varian terpilihnya.
   const initialPaketState = useMemo(() => {
     const selectionByComponentId: Record<number, number> = {}
     const subVariantByComponentId: Record<number, { variantId: number; variantLabel: string }> = {}
@@ -493,17 +490,20 @@ function PaketPicker({
         }
       }
     }
-    return { selection: selectionByComponentId, subPicks: subVariantByComponentId }
+    return {
+      selection: selectionByComponentId,
+      subPicks: subVariantByComponentId,
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // selection per choice slot: { componentId -> optionId }
+  // pilihan per slot: { id komponen -> id opsi }
   const [selection, setSelection] = useState<Record<number, number>>(initialPaketState.selection)
-  // sub-variant pick per slot (kalau opsi target adalah menu varian): { componentId -> {variantId, variantLabel} }
+  // varian terpilih per slot (kalau opsinya menu varian): { id komponen -> {variantId, variantLabel} }
   const [subPicks, setSubPicks] = useState<
     Record<number, { variantId: number; variantLabel: string; stockSkuMenuId?: number | null }>
   >(initialPaketState.subPicks)
-  // nested picker target: menu varian + komponen yang sedang dipilih sub-variannya.
+  // slot yang sedang membuka jendela varian kecil (nested).
   const [nestedTarget, setNestedTarget] = useState<{
     componentId: number
     targetMenuId: number
@@ -516,16 +516,15 @@ function PaketPicker({
     targetVariantId: number | null,
   ) => {
     setSelection((previousSelection) => ({ ...previousSelection, [componentId]: optionId }))
-    // Reset sub-pick lama untuk slot ini saat ganti opsi.
+    // Reset varian lama untuk slot ini saat ganti opsi.
     setSubPicks((previousSubPicks) => {
       const nextSubPicks = { ...previousSubPicks }
       delete nextSubPicks[componentId]
       return nextSubPicks
     })
-    // Buka nested sub-picker HANYA kalau opsi mengarah ke sebuah menu tanpa varian
-    // spesifik yang sudah dipin. NestedVariantLoader fetch detail untuk cek apakah
-    // kind=variant (perlu pilih varian) atau bukan (langsung tutup, tanpa UI).
-    // Kalau targetVariantId sudah diset, varian sudah terpilih → tak perlu sub-pick.
+    // Buka jendela varian kecil HANYA kalau opsi mengarah ke menu yang variannya belum
+    // dipastikan. Loader-nya mengecek dulu: kalau menu itu memang varian -> minta pilih;
+    // kalau bukan -> langsung tutup tanpa UI. Kalau variannya sudah ditentukan -> lewati.
     if (targetMenuId != null && targetVariantId == null) {
       setNestedTarget({ componentId, targetMenuId })
     }
@@ -538,8 +537,8 @@ function PaketPicker({
         [componentId]: {
           variantId: result.variantId!,
           variantLabel: result.variantLabel!,
-          // SKU stok varian hasil hop (resolveStockUsage menu varian = [{stockTargetMenuId, 1}]).
-          // null kalau varian nonStock (tidak membatasi cap).
+          // SKU stok varian hasil pilihan (untuk menjaga cap stok baris keranjang).
+          // null kalau variannya stok tak dilacak.
           stockSkuMenuId: result.stockUsage?.[0]?.menuId ?? null,
         },
       }))
@@ -557,12 +556,11 @@ function PaketPicker({
       string,
       { targetMenuId: number; variantId?: number | null; chosenLabel: string }
     > = {}
-    // SKU stok per slot untuk pilihan yang menarget varian (hop varian -> stockTargetMenuId,
-    // diresolusi saat sub-pick). Dioper ke resolveStockUsage supaya cap cart row akurat.
+    // SKU stok per slot untuk pilihan yang mengarah ke varian (dipakai menghitung
+    // pemakaian stok supaya cap baris keranjang akurat).
     const choiceVariantSkuByLabel: Record<string, number> = {}
-    // REV: tambahan harga (upcharge) opsi terpilih masuk ke harga paket. Backend
-    // recompute angka yang sama dari graph (resolvePaketUpcharge) - ini biar tampilan
-    // cart/pembayaran cocok dengan yang ditagih.
+    // Tambahan harga (upcharge) opsi terpilih masuk ke harga paket. Server menghitung
+    // ulang angka yang sama; ini cuma biar tampilan keranjang/pembayaran cocok.
     let upcharge = 0
     for (const component of choiceComponents) {
       const optionId = selection[component.id]
@@ -589,8 +587,8 @@ function PaketPicker({
       unitPrice: menu.price + upcharge,
       displayLabel: menu.name,
       paketChoices: hasChoices ? paketChoices : undefined,
-      // Hitung stockUsage DI SINI (PaketPicker punya SKU hop varian) supaya cap cart row
-      // akurat. VariantPickerModal.handleConfirm memakai stockUsage ini apa adanya bila ada.
+      // Hitung pemakaian stok DI SINI (paket tahu SKU variannya) supaya cap baris
+      // keranjang akurat.
       stockUsage: resolveStockUsage(
         menu,
         null,
@@ -602,7 +600,7 @@ function PaketPicker({
 
   return (
     <div className="space-y-4">
-      {/* Komponen fixed (read-only) */}
+      {/* Komponen tetap (tidak bisa diubah) */}
       {fixedComponents.length > 0 && (
         <div>
           <p className="text-label text-neutral-700 mb-2">Item Termasuk</p>
@@ -625,7 +623,7 @@ function PaketPicker({
         </div>
       )}
 
-      {/* Komponen choice (slot pilihan) */}
+      {/* Slot pilihan */}
       {choiceComponents.map((component) => {
         const chosenOptionId = selection[component.id]
         const subPick = subPicks[component.id]
@@ -639,9 +637,9 @@ function PaketPicker({
             </p>
             <OptionGrid
               options={component.choiceOptions.map((option) => {
-                // Opsi SKU porsi langsung (mis. "Paha Goreng" -> #5): tampilkan sisa + disable
-                // kalau habis. Opsi yang menarget menu varian (nonStock) -> remaining null ->
-                // tanpa badge; sisa stoknya muncul saat sub-pick (picker varian nested).
+                // Opsi yang mengarah ke SKU porsi langsung: tampilkan sisa + matikan kalau
+                // habis. Opsi yang mengarah ke menu varian: sisa stoknya muncul nanti saat
+                // memilih variannya (di jendela varian kecil).
                 let remaining: number | null = null
                 if (option.targetMenuId != null) {
                   remaining = stock.remainingForMenu(option.targetMenuId)
@@ -680,11 +678,12 @@ function PaketPicker({
         fullWidth
         disabled={!allChoicesChosen}
         onClick={handleConfirm}
+        className={cn("text-white")}
       >
         {confirmLabel ?? 'Tambah ke Pesanan'}
       </Button>
 
-      {/* Nested variant picker untuk slot yang target-nya menu varian. */}
+      {/* Jendela varian kecil untuk slot yang opsinya menu varian. */}
       {nestedTarget && (
         <NestedVariantLoader
           targetMenuId={nestedTarget.targetMenuId}
@@ -697,8 +696,8 @@ function PaketPicker({
 }
 
 // ============================================================
-// NestedVariantLoader - fetch target menu detail; kalau kind=variant buka
-// VariantPickerModal nested, kalau bukan langsung confirm tanpa varian (close).
+// NestedVariantLoader - ambil detail menu target; kalau jenis varian buka jendela
+// varian kecil, kalau bukan langsung tutup tanpa UI.
 // ============================================================
 
 function NestedVariantLoader({
@@ -710,22 +709,18 @@ function NestedVariantLoader({
   onConfirm: (result: VariantPickResult) => void
   onClose: () => void
 }) {
-  const { data: targetMenu, isLoading } = useQuery({
-    queryKey: ['menu', 'detail', targetMenuId],
-    queryFn: () => menuService.detail(targetMenuId),
-  })
+  const { menu: targetMenu, isLoading } = useMenuDetail(targetMenuId)
 
-  // Target bukan menu varian → tidak perlu sub-pick (selection sudah tercatat di
-  // paket level lewat opsi yang dipilih). Tutup loader lewat useEffect, BUKAN saat
-  // render - memanggil onClose (setNestedTarget) di tengah render parent PaketPicker
-  // memicu warning React "Cannot update a component while rendering a different one".
+  // Target bukan menu varian -> tak perlu pilih sub-varian (pilihan slot sudah tercatat).
+  // Tutup loader lewat useEffect, BUKAN saat render - memanggil tutup di tengah render
+  // memicu peringatan React "Cannot update a component while rendering a different one".
   const isNonVariant = !!targetMenu && targetMenu.kind !== 'variant'
   useEffect(() => {
     if (isNonVariant) onClose()
   }, [isNonVariant, onClose])
 
-  // Selama fetch atau saat target non-varian: tidak render apa pun. Paket modal
-  // induk tetap terbuka di belakang, jadi tak ada flash dialog "Memuat varian…".
+  // Selama mengambil data atau saat target bukan varian: tidak menggambar apa pun.
+  // Jendela paket induk tetap terbuka di belakang (tak ada kedipan dialog "Memuat…").
   if (isLoading || !targetMenu || isNonVariant) {
     return null
   }

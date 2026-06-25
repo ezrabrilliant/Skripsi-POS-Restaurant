@@ -11,7 +11,7 @@
  * pemanggil lama tidak terpengaruh.
  */
 
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { ChevronRight, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useIsMobile } from '../hooks/useMediaQuery'
@@ -49,7 +49,16 @@ interface DataTableProps<T> {
   rowKey: (row: T, index: number) => string | number
   className?: string
   /** Expandable row (parent → children inline). Opsional; default tak ada expand. */
-  expandable?: { canExpand: (row: T) => boolean; renderExpanded: (row: T) => ReactNode }
+  expandable?: {
+    canExpand: (row: T) => boolean
+    /** Konten detail (dibungkus 1 sel selebar tabel). Dipakai di mobile, dan di desktop
+     *  bila renderExpandedRows tidak diisi / mengembalikan null. */
+    renderExpanded: (row: T) => ReactNode
+    /** Opsional (desktop): kembalikan <tr> detail yang SEJAJAR kolom tabel induk. Kalau
+     *  non-null, dipakai menggantikan blok 1-sel. Tiap <tr> harus punya sel sebanyak
+     *  kolom induk (termasuk 1 sel kosong untuk kolom tombol expand di paling kiri). */
+    renderExpandedRows?: (row: T) => ReactNode
+  }
   /** Class tambahan per baris (mis. ring sorot focus). */
   rowClassName?: (row: T, index: number) => string | undefined
   /** id attribute per baris (untuk scrollIntoView). */
@@ -256,13 +265,20 @@ export function DataTable<T>({
               const row = data[idx]
               const key = rowKey(row, idx)
               if (expandable && expandable.canExpand(row) && expanded.has(key)) {
-                acc.push(
-                  <tr key={key + '-expanded'}>
-                    <td colSpan={totalCols} className="px-3 pb-3 pt-0 bg-neutral-50/40">
-                      {expandable.renderExpanded(row)}
-                    </td>
-                  </tr>
-                )
+                // Desktop: kalau ada baris detail yang sejajar kolom, pakai itu. Kalau tidak,
+                // jatuh ke blok 1-sel selebar tabel (renderExpanded).
+                const alignedRows = expandable.renderExpandedRows?.(row)
+                if (alignedRows != null) {
+                  acc.push(<Fragment key={key + '-expanded'}>{alignedRows}</Fragment>)
+                } else {
+                  acc.push(
+                    <tr key={key + '-expanded'}>
+                      <td colSpan={totalCols} className="px-3 pb-3 pt-0 bg-neutral-50/40">
+                        {expandable.renderExpanded(row)}
+                      </td>
+                    </tr>
+                  )
+                }
               }
               return acc
             }, [])}

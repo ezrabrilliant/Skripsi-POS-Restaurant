@@ -1,6 +1,5 @@
-// REV 2.15: tampilan struk di layar (fase sukses PaymentModal). Sumber data SAMA
-// dengan PDF (buildReceiptRows) supaya layar ≡ PDF. Gaya "klasik rapi ramping":
-// monospace, garis pemisah, header tengah, TOTAL & KEMBALIAN ditebalkan/dibesarkan.
+// Tampilan struk di layar (muncul setelah pembayaran sukses). Memakai sumber data yang
+// SAMA dengan struk PDF (buildReceiptRows) supaya yang di layar persis seperti yang dicetak.
 import { buildReceiptRows, type ReceiptOptions } from '@/lib/receipt'
 import type { Transaction } from '@/types'
 import { cn } from '@/lib/utils'
@@ -27,42 +26,42 @@ export default function ReceiptPreview({
       role="document"
       aria-label={`Struk transaksi #${tx.id}`}
     >
-      {rows.map((row, i) => {
-        if (row.t === 'sep') {
+      {rows.map((row, index) => {
+        if (row.type === 'sep') {
           return (
-            <div key={i} className="my-1 select-none text-neutral-400 overflow-hidden whitespace-nowrap">
-              {row.c.repeat(CHARS)}
+            <div key={index} className="my-1 select-none text-neutral-400 overflow-hidden whitespace-nowrap">
+              {row.char.repeat(CHARS)}
             </div>
           )
         }
-        if (row.t === 'center') {
+        if (row.type === 'center') {
           return (
             <div
-              key={i}
+              key={index}
               className={cn('text-center', row.bold && 'font-bold text-[14px]')}
             >
-              {row.s}
+              {row.text}
             </div>
           )
         }
-        if (row.t === 'left') {
+        if (row.type === 'left') {
           return (
-            <div key={i} className="whitespace-pre-wrap break-words">
-              {row.s}
+            <div key={index} className="whitespace-pre-wrap break-words">
+              {row.text}
             </div>
           )
         }
-        // row.t === 'lr' — TOTAL & Kembali ditandai bold di buildReceiptRows (sumber tunggal).
+        // row.type === 'lr' — TOTAL & Kembali ditandai bold di buildReceiptRows (sumber tunggal).
         return (
           <div
-            key={i}
+            key={index}
             className={cn(
               'flex items-baseline justify-between gap-3 tabular-nums',
               row.bold && 'font-bold text-[14px]',
             )}
           >
-            <span className="min-w-0 break-words">{row.l}</span>
-            <span className="whitespace-nowrap">{row.r}</span>
+            <span className="min-w-0 break-words">{row.label}</span>
+            <span className="whitespace-nowrap">{row.value}</span>
           </div>
         )
       })}

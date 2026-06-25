@@ -1,5 +1,5 @@
-// REV 2.12: layar blokir saat shift aktif sudah lewat business day-nya (isOverdue).
-// Memaksa kasir menuntaskan + menutup + menyetor shift kemarin sebelum mulai hari ini.
+// Layar penghalang saat shift yang masih buka sudah lewat harinya. Memaksa kasir
+// menutup + menyetor shift kemarin dulu sebelum mulai hari ini.
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle } from 'lucide-react'
 import type { Shift } from '@/types'

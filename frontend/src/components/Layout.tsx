@@ -37,7 +37,7 @@ interface NavItem {
   end?: boolean
 }
 
-// REV 2.3: nav per role. Item pertama selalu Beranda (landing setelah login).
+// Menu navigasi per peran. Item pertama selalu Beranda (halaman awal setelah login).
 // Waiter = order intake : Beranda + Kasir + Meja + Stok. Pembayaran tetap
 // kasir-only (tombol Bayar disembunyikan di CartPanel + ditolak backend), jadi
 // memberi menu Kasir/Meja TIDAK mengubah permission - cuma penempatan menu.
@@ -77,7 +77,7 @@ export default function Layout() {
   const navigate = useNavigate()
   const confirm = useConfirm()
   const [moreOpen, setMoreOpen] = useState(false)
-  // REV 2.12: branding header dari identitas resto (endpoint publik).
+  // Nama & logo di header diambil dari identitas toko (bisa dibaca tanpa login).
   const { data: identity } = useQuery({
     queryKey: ['settings', 'public'],
     queryFn: settingsService.getPublicIdentity,

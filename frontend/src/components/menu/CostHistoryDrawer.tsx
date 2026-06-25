@@ -1,7 +1,5 @@
-// CostHistoryDrawer - drawer riwayat perubahan modal/COGS per menu (REV 2.11).
-// Diekstrak supaya dipakai bareng MenuJualTab + VarianSkuTab (tab Katalog Menu).
-// Memetakan MenuCostMovementView ke HistoryMovement (shape generic StockHistorySheet):
-// costBefore→qtyBefore, costAfter→qtyAfter, delta = after − before, unit "Rp".
+// Panel geser berisi riwayat perubahan harga modal sebuah menu. Memakai ulang panel
+// riwayat yang sama dengan stok, jadi datanya disesuaikan dulu ke bentuk yang sama.
 
 import { useQuery } from '@tanstack/react-query'
 import { menuService } from '@/services/menuService'

@@ -8,7 +8,9 @@ import './index.css'
 import { ConfirmProvider } from './design-system/hooks/useConfirm'
 import { TooltipProvider } from './design-system/primitives/Tooltip'
 
-// Configure React Query for slow networks
+// Setelan React Query. refetchOnWindowFocus + refetchInterval bikin data menyegar
+// sendiri (mendekati real-time): begitu ada perubahan dari perangkat/halaman lain,
+// layar ikut ter-update tanpa perlu refresh manual — enak dipakai saat demo.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -16,7 +18,8 @@ const queryClient = new QueryClient({
       gcTime: 30 * 60 * 1000, // 30 minutes
       retry: 3,
       retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000),
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
+      refetchInterval: 1_000,
     },
   },
 })

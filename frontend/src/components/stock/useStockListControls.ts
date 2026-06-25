@@ -1,6 +1,5 @@
-// REV 2.8: hook kontrol daftar stok (search + kategori + status stok + status
-// opname hari ini + sort). Generic via accessor agar dipakai oleh PortionStockTab.
-// Semua client-side (dataset kecil ~25 item).
+// Hook pengatur daftar stok: pencarian + filter kategori + status stok + pengurutan.
+// Semua diproses di browser (datanya kecil, ~25 item).
 
 import { useMemo, useState } from 'react'
 import { isSameLocalDate } from '@/lib/relativeTime'

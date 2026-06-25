@@ -1,4 +1,4 @@
-// BanksTab - REV 2.6 owner-only list bank master.
+// Tab daftar Bank — khusus pemilik. Tambah/ubah/aktifkan-nonaktifkan bank.
 // Pakai DataTable primitive (konsisten dengan PaymentMethodsTab):
 //   - Nama | Dipakai di N metode | Status | Aksi
 // Aksi: toggle isActive inline + tombol Edit (open BankFormModal) + tombol

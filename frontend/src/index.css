@@ -63,10 +63,9 @@
     padding-right: max(env(safe-area-inset-right), 0px);
   }
   .pb-safe-nav {
-    /* For floating elements above bottom nav (h-16 = 4rem + pb-safe internal).
-       REV 2.4: pakai max() identik dengan pb-safe (min 0.75rem) supaya match
-       tinggi nav saat env(safe-area-inset-bottom) = 0 (desktop emulation, browser
-       tanpa notch). Tanpa max(), padding < nav height → konten ketutup nav. */
+    /* Untuk elemen mengambang di atas nav bawah. Pakai max() supaya padding-nya tidak
+       lebih kecil dari tinggi nav saat tidak ada "notch" (mis. di desktop) — kalau
+       lebih kecil, konten ketutup nav. */
     padding-bottom: calc(4rem + max(env(safe-area-inset-bottom), 0.75rem) + 0.5rem);
   }
 

@@ -38,7 +38,6 @@ export function VarianSkuTab({
   showInactive,
   onShowInactiveChange,
   focusMenuId,
-  clearFocus,
 }: VarianSkuTabProps) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -215,21 +214,20 @@ export function VarianSkuTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusMenuId])
 
-  // Effect 2: once the focused row is actually in the DOM, scroll to it and clear the param after
-  // 2s. Re-runs when `filtered` changes (filters still resetting) until the row appears.
-  // clearTimeout cleanup is correctly returned from the effect - NOT swallowed inside setTimeout.
+  // Effect 2: begitu baris yang difokuskan sudah ada di layar, gulir ke sana.
+  // Sorot (ring biru) sengaja DIBIARKAN menetap selama ?focusMenuId masih di URL —
+  // tidak dihapus otomatis setelah beberapa detik supaya tidak terasa "tiba-tiba hilang".
+  // Re-runs saat `filtered` berubah (filter masih reset) sampai barisnya muncul.
   useEffect(() => {
     if (focusMenuId == null) {
       return
     }
     const element = document.getElementById('katalog-row-' + focusMenuId)
     if (!element) {
-      return // not yet rendered (filters still resetting) - re-runs when `filtered` changes
+      return // belum render (filter masih reset) - jalan lagi saat `filtered` berubah
     }
     element.scrollIntoView({ block: 'center' })
-    const timer = setTimeout(clearFocus, 2000)
-    return () => clearTimeout(timer)
-  }, [focusMenuId, filtered, clearFocus])
+  }, [focusMenuId, filtered])
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-4 py-4 space-y-3">

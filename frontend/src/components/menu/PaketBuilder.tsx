@@ -1,6 +1,6 @@
 /**
- * PaketBuilder REV 2.10 - form visual untuk menu kind=paket dengan komponen
- * berbasis FK (targetMenuId), menggantikan shape name-JSON legacy.
+ * Form visual untuk menu paket: menyusun komponen-komponennya (item tetap +
+ * slot pilihan).
  *
  * Emit/consume `PaketComponentUpsertPayload[]`:
  * - **Item Tetap (kind='fixed')**: menu yang selalu masuk paket + qty.

@@ -1,4 +1,4 @@
-// PaymentMethodsTab - REV 2.6 owner-only list metode pembayaran.
+// Tab daftar Metode Pembayaran — khusus pemilik.
 // Pakai DataTable primitive (konsisten dengan MenuPage/RawMaterialsTab):
 //   - Desktop: tabel kolom Icon | Label | Code | Aturan | Bank | Status | Aksi
 //   - Mobile: card stack

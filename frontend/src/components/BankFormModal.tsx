@@ -1,4 +1,4 @@
-// BankFormModal - REV 2.6 create / edit bank master.
+// Jendela tambah / ubah bank.
 //
 // Field:
 //   - name      (text, required, trim non-empty)

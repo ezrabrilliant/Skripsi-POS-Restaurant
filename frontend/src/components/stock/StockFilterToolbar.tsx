@@ -1,7 +1,5 @@
-// REV 2.8: toolbar filter+sort untuk halaman Stok (PortionStockTab).
-// Delegasi layout ke FilterToolbar primitive bersama: desktop inline, mobile
-// sekunder masuk Sheet. Search selalu terlihat. Sort desktop via header kolom
-// (SortableHeader); mobile via Combobox di sini (card mobile tak punya header).
+// Baris alat saring + urutan untuk halaman Stok. Di layar lebar tampil sebaris; di HP
+// sebagian masuk ke panel geser. Kotak pencarian selalu terlihat.
 import type { ReactNode } from 'react'
 import { Combobox, FilterToolbar } from '@/design-system/primitives'
 import type {

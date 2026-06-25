@@ -1,19 +1,27 @@
-// PortionStockTab - tab pertama di StockPage.
-// Display 25 portion stock dengan filter low + actions:
-//   - Restock Pagi (batch, qty kelipatan 5)
-//   - Barang Masuk (single item, darurat tengah hari)
+// PortionStockTab - tab utama di halaman Stok (PAGE /stocks). Ini VIEW saja: menampilkan daftar stok
+// + tombol aksi + modal. Semua urusan data (ambil stok, riwayat, dan aksi restock/
+// opname/barang-masuk/tandai-habis) ditangani hook features/stock/useStockData; hitungan
+// & validasi ada di lib/stockOpname. Komponen ini fokus pada tampilan.
+//
+// Aksi yang tersedia:
+//   - Restock Pagi (batch, qty bebas — saran kelipatan 5 lewat pre-fill)
+//   - Barang Masuk (1 item, restock darurat tengah hari)
 //   - Opname (batch, input qty fisik)
-//   - Mark Habis (quick set 0)
+//   - Tandai Habis (set 0 cepat)
 
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, ClipboardCheck, XCircle, Truck, History, ArrowUpRight } from 'lucide-react'
-import { portionService } from '@/services/portionService'
-import { PORTION_REASON_LABEL, type PortionStockView, type StockType } from '@/types'
+import { Plus, ClipboardCheck, XCircle, Truck, History, ArrowUpRight, UtensilsCrossed } from 'lucide-react'
+import type { PortionStockView, StockType } from '@/types'
+import type {
+  RestockMorningPayload,
+  EmergencyInPayload,
+  OpnamePayload,
+} from '@/services/portionService'
 import { MenuTypeFilter, toggleStockType } from './MenuTypeFilter'
 import { cn, formatDateTime } from '@/lib/utils'
 import { relativeTime, isSameLocalDate } from '@/lib/relativeTime'
+import { stockLevelStatus, filterByStockTypes, validateRestockItems, validateOpnameItems, validateEmergencyQty } from '@/lib/stockOpname'
 import {
   Button,
   IconButton,
@@ -30,105 +38,88 @@ import { useConfirm } from '@/design-system/hooks/useConfirm'
 import { useStockListControls } from './useStockListControls'
 import { StockFilterToolbar } from './StockFilterToolbar'
 import { SortableHeader } from './SortableHeader'
-import { StockHistorySheet, type HistoryMovement } from './StockHistorySheet'
+import { StockHistorySheet } from './StockHistorySheet'
 import { useAuthStore } from '@/stores/authStore'
+import { useStockData } from '@/features/stock/useStockData'
+
+// Thumbnail foto menu untuk daftar stok. Pola sama dengan halaman Menu (MenuJualTab):
+// foto di-crop object-cover, fallback ikon garpu kalau menu belum berfoto.
+function MenuThumb({ imageUrl }: { imageUrl: string | null }) {
+  return (
+    <div className="h-10 w-10 shrink-0 rounded-lg overflow-hidden bg-neutral-100">
+      {imageUrl ? (
+        <img
+          src={imageUrl}
+          alt=""
+          className="h-full w-full object-cover"
+          loading="lazy"
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center text-neutral-300">
+          <UtensilsCrossed className="h-5 w-5" />
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function PortionStockTab() {
-  const queryClient = useQueryClient()
-  const toast = useToast()
   const confirm = useConfirm()
+  const toast = useToast()
   const navigate = useNavigate()
   const { user } = useAuthStore()
   const isOwner = user?.role === 'owner'
   const [searchParams, setSearchParams] = useSearchParams()
+
+  // Semua data + aksi stok berasal dari satu hook.
+  const stock = useStockData()
+
   const [showRestockMorning, setShowRestockMorning] = useState(false)
   const [showOpname, setShowOpname] = useState(false)
   const [emergencyTarget, setEmergencyTarget] = useState<PortionStockView | null>(null)
-  const [historyMenuId, setHistoryMenuId] = useState<number | null>(null)
-  // REV 2.11 deep-link: ?focusMenuId=<id> → sorot + scroll baris stok.
+  // Tautan langsung: ?focusMenuId=<id> → sorot + gulir ke baris stok itu.
   const [focusMenuId, setFocusMenuId] = useState<number | null>(() => {
     const rawFocusMenuId = searchParams.get('focusMenuId')
     return rawFocusMenuId ? Number(rawFocusMenuId) : null
   })
-  // REV 2.8.1: filter tipe stok (multi-select). Default tampilkan yang tracked (portion).
+  // Filter jenis stok (boleh pilih beberapa). Bawaannya tampilkan yang dilacak (porsi).
   const [types, setTypes] = useState<Set<StockType>>(() => new Set<StockType>(['portion']))
 
-  const { data: stocks = [], isLoading } = useQuery({
-    queryKey: ['portionStocks'],
-    queryFn: () => portionService.list(),
-    // FIX (REV 2.8: filter pindah client-side, key tak lagi pakai filterLow):
-    // stok porsi berkurang saat penjualan POS & balik saat void, tapi mutation itu
-    // TIDAK invalidate ['portionStocks']. 'always' memaksa refetch tiap tab dibuka
-    // supaya stok selalu current.
-    refetchOnMount: 'always',
-  })
-
-  const markHabisMutation = useMutation({
-    mutationFn: (menuId: number) => portionService.markHabis(menuId),
-    onSuccess: () => {
-      toast.success('Item ditandai habis')
-      queryClient.invalidateQueries({ queryKey: ['portionStocks'] })
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleMarkHabis = async (stock: PortionStockView) => {
-    if (stock.currentQty === 0) {
-      toast.info(`${stock.menuName} sudah 0`)
+  const handleMarkHabis = async (item: PortionStockView) => {
+    if (item.currentQty === 0) {
+      toast.info(`${item.menuName} sudah 0`)
       return
     }
     const confirmed = await confirm({
       title: 'Tandai habis?',
-      description: `${stock.menuName} akan di-set qty=0. Audit log akan tercatat.`,
+      description: `Tandai Menu ${item.menuName} sebagai habis. Audit log akan tercatat.`,
       confirmText: 'Ya, Tandai Habis',
       tone: 'danger',
     })
     if (!confirmed) return
-    markHabisMutation.mutate(stock.menuId)
+    stock.markHabis(item.menuId)
   }
 
-  const lowCount = useMemo(() => stocks.filter((stock) => stock.isLow).length, [stocks])
-
-  const typeCounts = useMemo(() => {
-    const counts: Record<StockType, number> = { portion: 0, linked: 0, nonStock: 0 }
-    for (const stock of stocks) {
-      counts[stock.stockType]++
-    }
-    return counts
-  }, [stocks])
-
+  // Daftar setelah disaring tipe stok yang dipilih (porsi / ikut-menu-lain / tak-dilacak).
   const typeFiltered = useMemo(
-    () => stocks.filter((stock) => types.has(stock.stockType)),
-    [stocks, types]
+    () => filterByStockTypes(stock.stocks, types),
+    [stock.stocks, types],
   )
 
   const toggleType = (stockType: StockType) =>
     setTypes((previousTypes) => toggleStockType(previousTypes, stockType))
 
-  // Modal restock/opname hanya untuk menu tracked (punya PortionStock).
-  const portionStocks = useMemo(
-    () => stocks.filter((stock) => stock.stockType === 'portion'),
-    [stocks]
-  )
-
   const controls = useStockListControls<PortionStockView>({
     rows: typeFiltered,
-    getName: (stock) => stock.menuName,
-    getCategoryValue: (stock) => stock.category,
-    getCategoryLabel: (stock) => stock.category,
-    getQty: (stock) => stock.currentQty ?? 0,
-    getLastStockedAt: (stock) => stock.lastStockedAt,
-    getStatus: (stock) =>
-      stock.currentQty == null
-        ? 'aman'
-        : stock.currentQty <= 0
-          ? 'habis'
-          : stock.isLow
-            ? 'rendah'
-            : 'aman',
+    getName: (item) => item.menuName,
+    getCategoryValue: (item) => item.category,
+    getCategoryLabel: (item) => item.category,
+    getQty: (item) => item.currentQty ?? 0,
+    getLastStockedAt: (item) => item.lastStockedAt,
+    getStatus: (item) => stockLevelStatus(item),
   })
 
-  // REV 2.11 deep-link: ?action=opname → buka modal Opname sekali, lalu strip param.
+  // Tautan langsung: ?action=opname → buka jendela Opname sekali, lalu bersihkan parameter.
   useEffect(() => {
     if (searchParams.get('action') === 'opname') {
       setShowOpname(true)
@@ -138,13 +129,13 @@ export default function PortionStockTab() {
           nextParams.delete('action')
           return nextParams
         },
-        { replace: true }
+        { replace: true },
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // REV 2.11 deep-link: ?focusMenuId → pastikan baris tampil (reset filter kalau perlu).
+  // Tautan langsung: ?focusMenuId → pastikan baris terlihat (reset filter kalau perlu).
   const clearFocusParam = useCallback(() => {
     setSearchParams(
       (previousParams) => {
@@ -152,13 +143,13 @@ export default function PortionStockTab() {
         nextParams.delete('focusMenuId')
         return nextParams
       },
-      { replace: true }
+      { replace: true },
     )
   }, [setSearchParams])
 
   useEffect(() => {
     if (focusMenuId == null) return
-    if (controls.view.some((stock) => stock.menuId === focusMenuId)) return
+    if (controls.view.some((item) => item.menuId === focusMenuId)) return
     controls.resetFilters()
     setTypes(new Set<StockType>(['portion', 'linked', 'nonStock']))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -176,26 +167,6 @@ export default function PortionStockTab() {
     return () => clearTimeout(timer)
   }, [focusMenuId, controls.view, clearFocusParam])
 
-  // Riwayat per item (drawer) - pakai endpoint detail yang membawa recentMovements.
-  const { data: historyDetail, isLoading: historyLoading } = useQuery({
-    queryKey: ['portionStock', historyMenuId],
-    queryFn: () => portionService.detail(historyMenuId!),
-    enabled: historyMenuId != null,
-  })
-  const historyMovements: HistoryMovement[] = (historyDetail?.recentMovements ?? []).map(
-    (movement) => ({
-      id: movement.id,
-      reasonLabel: PORTION_REASON_LABEL[movement.reason],
-      delta: movement.delta,
-      qtyBefore: movement.qtyBefore,
-      qtyAfter: movement.qtyAfter,
-      note: movement.note,
-      userName: movement.userName,
-      createdAt: movement.createdAt,
-      sourceLabel: movement.transactionId != null ? `Transaksi #${movement.transactionId}` : null,
-    })
-  )
-
   const columns: DataTableColumn<PortionStockView>[] = [
     {
       key: 'menu',
@@ -207,16 +178,19 @@ export default function PortionStockTab() {
           onSort={() => controls.setSort('name')}
         />
       ),
-      cell: (stock) => (
-        <div>
-          <div className="font-medium text-neutral-900">{stock.menuName}</div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-caption text-neutral-500">{stock.category}</span>
-            {stock.stockType !== 'portion' && (
-              <Badge tone="neutral" size="sm">
-                {stock.stockType === 'linked' ? 'Ikut menu lain' : 'Tidak di-track'}
-              </Badge>
-            )}
+      cell: (item) => (
+        <div className="flex items-center gap-3">
+          <MenuThumb imageUrl={item.imageUrl} />
+          <div>
+            <div className="font-medium text-neutral-900">{item.menuName}</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-caption text-neutral-500">{item.category}</span>
+              {item.stockType !== 'portion' && (
+                <Badge tone="neutral" size="sm">
+                  {item.stockType === 'linked' ? 'Ikut menu lain' : 'Tidak di-track'}
+                </Badge>
+              )}
+            </div>
           </div>
         </div>
       ),
@@ -225,7 +199,7 @@ export default function PortionStockTab() {
       key: 'qty',
       header: (
         <SortableHeader
-          label="Qty"
+          label="Quantity"
           align="right"
           active={controls.sortKey === 'qty'}
           dir={controls.sortDir}
@@ -233,21 +207,21 @@ export default function PortionStockTab() {
         />
       ),
       align: 'right',
-      cell: (stock) =>
-        stock.currentQty == null ? (
+      cell: (item) =>
+        item.currentQty == null ? (
           <span className="text-neutral-300">-</span>
         ) : (
           <span
             className={cn(
               'font-semibold tabular-nums',
-              stock.currentQty <= 0
+              item.currentQty <= 0
                 ? 'text-danger-700'
-                : stock.isLow
+                : item.isLow
                   ? 'text-warning-700'
-                  : 'text-neutral-900'
+                  : 'text-neutral-900',
             )}
           >
-            {stock.currentQty}
+            {item.currentQty}
           </span>
         ),
     },
@@ -255,8 +229,8 @@ export default function PortionStockTab() {
       key: 'min',
       header: 'Min',
       align: 'right',
-      cell: (stock) => (
-        <span className="text-neutral-500 tabular-nums">{stock.minStock ?? '-'}</span>
+      cell: (item) => (
+        <span className="text-neutral-500 tabular-nums">{item.minStock ?? '-'}</span>
       ),
     },
     {
@@ -272,13 +246,13 @@ export default function PortionStockTab() {
       ),
       align: 'right',
       hideMobile: true,
-      cell: (stock) =>
-        stock.stockType !== 'portion' ? (
+      cell: (item) =>
+        item.stockType !== 'portion' ? (
           <span className="text-neutral-300">-</span>
-        ) : stock.lastStockedAt ? (
+        ) : item.lastStockedAt ? (
           <div>
-            <div className="text-neutral-700">{relativeTime(stock.lastStockedAt)}</div>
-            <div className="text-caption text-neutral-400">{formatDateTime(stock.lastStockedAt)}</div>
+            <div className="text-neutral-700">{relativeTime(item.lastStockedAt)}</div>
+            <div className="text-caption text-neutral-400">{formatDateTime(item.lastStockedAt)}</div>
           </div>
         ) : (
           <span className="text-neutral-400">belum pernah</span>
@@ -289,9 +263,9 @@ export default function PortionStockTab() {
       header: 'Saran',
       align: 'right',
       hideMobile: true,
-      cell: (stock) =>
-        stock.suggestedRestockMorning > 0 ? (
-          <Badge tone="warning" size="sm">+{stock.suggestedRestockMorning}</Badge>
+      cell: (item) =>
+        item.suggestedRestockMorning > 0 ? (
+          <Badge tone="warning" size="sm">+{item.suggestedRestockMorning}</Badge>
         ) : (
           <span className="text-neutral-400">-</span>
         ),
@@ -300,46 +274,46 @@ export default function PortionStockTab() {
       key: 'actions',
       header: '',
       align: 'right',
-      cell: (stock) => (
+      cell: (item) => (
         <div className="inline-flex items-center gap-1">
           {/* Aksi stok hanya untuk menu tracked (portion). Non-portion tak punya stok/movement. */}
-          {stock.stockType === 'portion' && (
+          {item.stockType === 'portion' && (
             <>
               <IconButton
-                label={`Barang masuk ${stock.menuName}`}
+                label={`Barang masuk ${item.menuName}`}
                 icon={<Truck />}
                 variant="ghost"
                 size="sm"
-                onClick={() => setEmergencyTarget(stock)}
+                onClick={() => setEmergencyTarget(item)}
                 className="text-success-700 hover:bg-success-50"
               />
               <IconButton
-                label={`Riwayat ${stock.menuName}`}
+                label={`Riwayat ${item.menuName}`}
                 icon={<History />}
                 variant="ghost"
                 size="sm"
-                onClick={() => setHistoryMenuId(stock.menuId)}
+                onClick={() => stock.openHistory(item.menuId)}
                 className="text-neutral-600 hover:bg-neutral-100"
               />
               <IconButton
-                label={`Tandai ${stock.menuName} habis`}
+                label={`Tandai ${item.menuName} habis`}
                 icon={<XCircle />}
                 variant="ghost"
                 size="sm"
-                onClick={() => handleMarkHabis(stock)}
-                disabled={markHabisMutation.isPending}
+                onClick={() => handleMarkHabis(item)}
+                disabled={stock.markHabisPending}
                 className="text-warning-700 hover:bg-warning-50"
               />
             </>
           )}
-          {/* REV 2.11: lompat ke Katalog Menu (owner-only; Menu owner-only route). */}
+          {/* Pintasan ke Katalog Menu (khusus pemilik). */}
           {isOwner && (
             <IconButton
-              label={`Buka ${stock.menuName} di Menu`}
+              label={`Buka ${item.menuName} di Menu`}
               icon={<ArrowUpRight />}
               variant="ghost"
               size="sm"
-              onClick={() => navigate('/menu?focusMenuId=' + stock.menuId)}
+              onClick={() => navigate('/menu?focusMenuId=' + item.menuId)}
               className="text-primary-700 hover:bg-primary-50"
             />
           )}
@@ -353,11 +327,13 @@ export default function PortionStockTab() {
       <StockFilterToolbar
         controls={controls}
         searchPlaceholder="Cari menu…"
-        extraFilters={<MenuTypeFilter selected={types} counts={typeCounts} onToggle={toggleType} />}
+        extraFilters={
+          <MenuTypeFilter selected={types} counts={stock.typeCounts} onToggle={toggleType} />
+        }
         rightBadge={
-          lowCount > 0 ? (
+          stock.lowCount > 0 ? (
             <Badge tone="warning" size="sm">
-              {lowCount} rendah
+              {stock.lowCount} rendah
             </Badge>
           ) : undefined
         }
@@ -381,16 +357,16 @@ export default function PortionStockTab() {
       </StockFilterToolbar>
 
       {/* List */}
-      {isLoading ? (
+      {stock.isLoading ? (
         <Skeleton className="h-64" />
       ) : (
         <DataTable
           columns={columns}
           data={controls.view}
-          rowKey={(stock) => stock.menuId}
-          rowId={(stock) => 'stock-row-' + stock.menuId}
-          rowClassName={(stock) =>
-            stock.menuId === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
+          rowKey={(item) => item.menuId}
+          rowId={(item) => 'stock-row-' + item.menuId}
+          rowClassName={(item) =>
+            item.menuId === focusMenuId ? 'ring-2 ring-primary-400 ring-inset' : undefined
           }
           emptyTitle="Tidak ada item"
           emptyDescription={
@@ -398,27 +374,30 @@ export default function PortionStockTab() {
               ? 'Tidak ada item cocok dengan filter.'
               : 'Stok porsi belum ada.'
           }
-          mobileCard={(stock) => {
-            const tracked = stock.stockType === 'portion'
+          mobileCard={(item) => {
+            const tracked = item.stockType === 'portion'
             return (
               <div className="space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium text-neutral-900">{stock.menuName}</p>
+                  <div className="min-w-0 flex-1 flex items-start gap-3">
+                    <MenuThumb imageUrl={item.imageUrl} />
+                    <div className="min-w-0 flex-1">
+                    <p className="font-medium text-neutral-900">{item.menuName}</p>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-caption text-neutral-500">{stock.category}</span>
+                      <span className="text-caption text-neutral-500">{item.category}</span>
                       {!tracked && (
                         <Badge tone="neutral" size="sm">
-                          {stock.stockType === 'linked' ? 'Ikut menu lain' : 'Tidak di-track'}
+                          {item.stockType === 'linked' ? 'Ikut menu lain' : 'Tidak di-track'}
                         </Badge>
                       )}
                     </div>
                     {tracked && (
                       <p className="text-caption text-neutral-400">
-                        {stock.lastStockedAt ? relativeTime(stock.lastStockedAt) : 'belum pernah di-stok'}
-                        {isSameLocalDate(stock.lastStockedAt) && ' · dicek hari ini'}
+                        {item.lastStockedAt ? relativeTime(item.lastStockedAt) : 'belum pernah di-stok'}
+                        {isSameLocalDate(item.lastStockedAt) && ' · dicek hari ini'}
                       </p>
                     )}
+                    </div>
                   </div>
                   <div className="text-right shrink-0">
                     {tracked ? (
@@ -426,16 +405,16 @@ export default function PortionStockTab() {
                         <p
                           className={cn(
                             'text-title font-semibold tabular-nums',
-                            stock.currentQty != null && stock.currentQty <= 0
+                            item.currentQty != null && item.currentQty <= 0
                               ? 'text-danger-700'
-                              : stock.isLow
+                              : item.isLow
                                 ? 'text-warning-700'
-                                : 'text-neutral-900'
+                                : 'text-neutral-900',
                           )}
                         >
-                          {stock.currentQty}
+                          {item.currentQty}
                         </p>
-                        <p className="text-caption text-neutral-500">min {stock.minStock}</p>
+                        <p className="text-caption text-neutral-500">min {item.minStock}</p>
                       </>
                     ) : (
                       <p className="text-title font-semibold text-neutral-300">-</p>
@@ -444,43 +423,43 @@ export default function PortionStockTab() {
                 </div>
                 {tracked && (
                   <div className="flex items-center justify-between pt-1.5 border-t border-neutral-100">
-                    {stock.suggestedRestockMorning > 0 ? (
-                      <Badge tone="warning" size="sm">Saran +{stock.suggestedRestockMorning}</Badge>
+                    {item.suggestedRestockMorning > 0 ? (
+                      <Badge tone="warning" size="sm">Saran +{item.suggestedRestockMorning}</Badge>
                     ) : (
                       <Badge tone="success" size="sm">Aman</Badge>
                     )}
                     <div className="inline-flex items-center gap-1">
                       <IconButton
-                        label={`Riwayat ${stock.menuName}`}
+                        label={`Riwayat ${item.menuName}`}
                         icon={<History />}
                         variant="ghost"
                         size="sm"
-                        onClick={() => setHistoryMenuId(stock.menuId)}
+                        onClick={() => stock.openHistory(item.menuId)}
                         className="text-neutral-600"
                       />
                       <IconButton
-                        label={`Barang masuk ${stock.menuName}`}
+                        label={`Barang masuk ${item.menuName}`}
                         icon={<Truck />}
                         variant="ghost"
                         size="sm"
-                        onClick={() => setEmergencyTarget(stock)}
+                        onClick={() => setEmergencyTarget(item)}
                         className="text-success-700"
                       />
                       <IconButton
-                        label={`Tandai ${stock.menuName} habis`}
+                        label={`Tandai ${item.menuName} habis`}
                         icon={<XCircle />}
                         variant="ghost"
                         size="sm"
-                        onClick={() => handleMarkHabis(stock)}
+                        onClick={() => handleMarkHabis(item)}
                         className="text-warning-700"
                       />
                       {isOwner && (
                         <IconButton
-                          label={`Buka ${stock.menuName} di Menu`}
+                          label={`Buka ${item.menuName} di Menu`}
                           icon={<ArrowUpRight />}
                           variant="ghost"
                           size="sm"
-                          onClick={() => navigate('/menu?focusMenuId=' + stock.menuId)}
+                          onClick={() => navigate('/menu?focusMenuId=' + item.menuId)}
                           className="text-primary-700"
                         />
                       )}
@@ -490,11 +469,11 @@ export default function PortionStockTab() {
                 {!tracked && isOwner && (
                   <div className="flex items-center justify-end pt-1.5 border-t border-neutral-100">
                     <IconButton
-                      label={`Buka ${stock.menuName} di Menu`}
+                      label={`Buka ${item.menuName} di Menu`}
                       icon={<ArrowUpRight />}
                       variant="ghost"
                       size="sm"
-                      onClick={() => navigate('/menu?focusMenuId=' + stock.menuId)}
+                      onClick={() => navigate('/menu?focusMenuId=' + item.menuId)}
                       className="text-primary-700"
                     />
                   </div>
@@ -507,48 +486,42 @@ export default function PortionStockTab() {
 
       {showRestockMorning && (
         <RestockMorningModal
-          stocks={portionStocks}
+          stocks={stock.portionStocks}
+          isSubmitting={stock.restockPending}
+          onSubmit={stock.restock}
           onClose={() => setShowRestockMorning(false)}
-          onSuccess={() => {
-            setShowRestockMorning(false)
-            queryClient.invalidateQueries({ queryKey: ['portionStocks'] })
-          }}
         />
       )}
 
       {showOpname && (
         <OpnameModal
-          stocks={portionStocks}
+          stocks={stock.portionStocks}
+          isSubmitting={stock.opnamePending}
+          onSubmit={stock.opname}
           onClose={() => setShowOpname(false)}
-          onSuccess={() => {
-            setShowOpname(false)
-            queryClient.invalidateQueries({ queryKey: ['portionStocks'] })
-          }}
         />
       )}
 
       {emergencyTarget && (
         <EmergencyInModal
           stock={emergencyTarget}
+          isSubmitting={stock.emergencyPending}
+          onSubmit={stock.emergencyIn}
           onClose={() => setEmergencyTarget(null)}
-          onSuccess={() => {
-            setEmergencyTarget(null)
-            queryClient.invalidateQueries({ queryKey: ['portionStocks'] })
-          }}
         />
       )}
 
       <StockHistorySheet
-        open={historyMenuId != null}
-        onOpenChange={(isOpen) => !isOpen && setHistoryMenuId(null)}
-        title={historyDetail?.menuName ?? 'Riwayat stok'}
+        open={stock.historyMenuId != null}
+        onOpenChange={(isOpen) => !isOpen && stock.closeHistory()}
+        title={stock.historyDetail?.menuName ?? 'Riwayat stok'}
         subtitle={
-          historyDetail
-            ? `Stok ${historyDetail.currentQty ?? '-'} · min ${historyDetail.minStock ?? '-'}`
+          stock.historyDetail
+            ? `Stok ${stock.historyDetail.currentQty ?? '-'} · min ${stock.historyDetail.minStock ?? '-'}`
             : undefined
         }
-        isLoading={historyLoading}
-        movements={historyMovements}
+        isLoading={stock.historyLoading}
+        movements={stock.historyMovements}
         unitSuffix="porsi"
       />
     </PageContainer>
@@ -556,54 +529,45 @@ export default function PortionStockTab() {
 }
 
 // ============================================================
-// Modals
+// Modals — VIEW murni. Tiap modal pegang isian formnya sendiri, memvalidasi lewat
+// lib/stockOpname, lalu memanggil onSubmit (aksi dari hook). Setelah berhasil, menutup
+// diri. Toast sukses + penyegaran data ditangani hook; toast error validasi di sini.
 // ============================================================
 
 function RestockMorningModal({
   stocks,
+  isSubmitting,
+  onSubmit,
   onClose,
-  onSuccess,
 }: {
   stocks: PortionStockView[]
+  isSubmitting: boolean
+  onSubmit: (payload: RestockMorningPayload) => Promise<unknown>
   onClose: () => void
-  onSuccess: () => void
 }) {
   const toast = useToast()
   const [qtyByMenu, setQtyByMenu] = useState<Record<number, number>>(() => {
     const initialQty: Record<number, number> = {}
-    for (const stock of stocks) {
-      if (stock.suggestedRestockMorning > 0) {
-        initialQty[stock.menuId] = stock.suggestedRestockMorning
+    for (const item of stocks) {
+      if (item.suggestedRestockMorning > 0) {
+        initialQty[item.menuId] = item.suggestedRestockMorning
       }
     }
     return initialQty
   })
 
-  const restock = useMutation({
-    mutationFn: portionService.restockMorning,
-    onSuccess: () => {
-      toast.success('Restock pagi berhasil')
-      onSuccess()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleSubmit = () => {
-    const items = Object.entries(qtyByMenu)
-      .filter(([, qty]) => qty > 0)
-      .map(([menuId, qty]) => ({ menuId: Number(menuId), qty }))
-    if (items.length === 0) {
-      toast.error('Isi minimal 1 item dengan qty > 0')
+  const handleSubmit = async () => {
+    const { items, error } = validateRestockItems(qtyByMenu)
+    if (error) {
+      toast.error(error)
       return
     }
-    for (const item of items) {
-      if (item.qty % 5 !== 0) {
-        const name = stocks.find((stock) => stock.menuId === item.menuId)?.menuName ?? `Item #${item.menuId}`
-        toast.error(`Qty restock pagi harus kelipatan 5 (${name})`)
-        return
-      }
+    try {
+      await onSubmit({ items })
+      onClose()
+    } catch {
+      // Pesan error server sudah ditampilkan oleh hook.
     }
-    restock.mutate({ items })
   }
 
   return (
@@ -611,42 +575,36 @@ function RestockMorningModal({
       open
       onOpenChange={(isOpen) => !isOpen && onClose()}
       title="Restock Pagi"
-      description="Qty harus kelipatan 5. Pre-fill mengikuti saran sistem untuk item yang rendah."
+      description="Input qty restock pagi untuk item yang akan ditambahkan."
       size="lg"
       footer={
-        <Button
-          variant="primary"
-          size="md"
-          fullWidth
-          onClick={handleSubmit}
-          loading={restock.isPending}
-        >
+        <Button variant="primary" size="md" fullWidth onClick={handleSubmit} loading={isSubmitting}>
           Simpan Restock
         </Button>
       }
     >
       <div className="space-y-2">
-        {stocks.map((stock) => (
+        {stocks.map((item) => (
           <div
-            key={stock.menuId}
+            key={item.menuId}
             className="flex items-center gap-3 py-2 border-b border-neutral-100 last:border-0"
           >
-            <span className="flex-1 truncate text-body-sm text-neutral-800">{stock.menuName}</span>
+            <span className="flex-1 truncate text-body-sm text-neutral-800">{item.menuName}</span>
             <span className="text-caption text-neutral-500 w-16 text-right tabular-nums">
-              {stock.currentQty}/{stock.minStock}
+              {item.currentQty}/{item.minStock}
             </span>
             <Input
-              label={`Qty restock ${stock.menuName}`}
+              label={`Qty restock ${item.menuName}`}
               hideLabel
               type="number"
               inputMode="numeric"
               min={0}
               step={5}
-              value={qtyByMenu[stock.menuId] ?? ''}
+              value={qtyByMenu[item.menuId] ?? ''}
               onChange={(event) =>
                 setQtyByMenu((previousQty) => ({
                   ...previousQty,
-                  [stock.menuId]: Number(event.target.value) || 0,
+                  [item.menuId]: Number(event.target.value) || 0,
                 }))
               }
               placeholder="0"
@@ -662,34 +620,30 @@ function RestockMorningModal({
 
 function OpnameModal({
   stocks,
+  isSubmitting,
+  onSubmit,
   onClose,
-  onSuccess,
 }: {
   stocks: PortionStockView[]
+  isSubmitting: boolean
+  onSubmit: (payload: OpnamePayload) => Promise<unknown>
   onClose: () => void
-  onSuccess: () => void
 }) {
   const toast = useToast()
   const [qtyFisikByMenu, setQtyFisikByMenu] = useState<Record<number, number | ''>>({})
 
-  const opname = useMutation({
-    mutationFn: portionService.opname,
-    onSuccess: () => {
-      toast.success('Opname berhasil')
-      onSuccess()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleSubmit = () => {
-    const items = Object.entries(qtyFisikByMenu)
-      .filter(([, qty]) => qty !== '' && qty !== undefined && Number(qty) >= 0)
-      .map(([menuId, qty]) => ({ menuId: Number(menuId), qtyFisik: Number(qty) }))
-    if (items.length === 0) {
-      toast.error('Isi minimal 1 item qty fisik')
+  const handleSubmit = async () => {
+    const { items, error } = validateOpnameItems(qtyFisikByMenu)
+    if (error) {
+      toast.error(error)
       return
     }
-    opname.mutate({ items, note: 'Opname' })
+    try {
+      await onSubmit({ items, note: 'Opname' })
+      onClose()
+    } catch {
+      // Pesan error server sudah ditampilkan oleh hook.
+    }
   }
 
   return (
@@ -700,38 +654,32 @@ function OpnameModal({
       description="Isi qty fisik aktual untuk item yang dicek. Sistem akan hitung selisih + audit log."
       size="lg"
       footer={
-        <Button
-          variant="primary"
-          size="md"
-          fullWidth
-          onClick={handleSubmit}
-          loading={opname.isPending}
-        >
+        <Button variant="primary" size="md" fullWidth onClick={handleSubmit} loading={isSubmitting}>
           Konfirmasi Opname
         </Button>
       }
     >
       <div className="space-y-2">
-        {stocks.map((stock) => (
+        {stocks.map((item) => (
           <div
-            key={stock.menuId}
+            key={item.menuId}
             className="flex items-center gap-3 py-2 border-b border-neutral-100 last:border-0"
           >
-            <span className="flex-1 truncate text-body-sm text-neutral-800">{stock.menuName}</span>
+            <span className="flex-1 truncate text-body-sm text-neutral-800">{item.menuName}</span>
             <span className="text-caption text-neutral-500 w-16 text-right tabular-nums">
-              sistem {stock.currentQty}
+              sistem {item.currentQty}
             </span>
             <Input
-              label={`Qty fisik ${stock.menuName}`}
+              label={`Qty fisik ${item.menuName}`}
               hideLabel
               type="number"
               inputMode="numeric"
               min={0}
-              value={qtyFisikByMenu[stock.menuId] ?? ''}
+              value={qtyFisikByMenu[item.menuId] ?? ''}
               onChange={(event) =>
                 setQtyFisikByMenu((previousQty) => ({
                   ...previousQty,
-                  [stock.menuId]: event.target.value === '' ? '' : Number(event.target.value),
+                  [item.menuId]: event.target.value === '' ? '' : Number(event.target.value),
                 }))
               }
               placeholder="-"
@@ -747,33 +695,31 @@ function OpnameModal({
 
 function EmergencyInModal({
   stock,
+  isSubmitting,
+  onSubmit,
   onClose,
-  onSuccess,
 }: {
   stock: PortionStockView
+  isSubmitting: boolean
+  onSubmit: (payload: EmergencyInPayload) => Promise<unknown>
   onClose: () => void
-  onSuccess: () => void
 }) {
   const toast = useToast()
   const [qty, setQty] = useState('')
   const [note, setNote] = useState('')
 
-  const emergencyIn = useMutation({
-    mutationFn: portionService.emergencyIn,
-    onSuccess: () => {
-      toast.success(`Barang masuk ${stock.menuName}`)
-      onSuccess()
-    },
-    onError: (error: Error) => toast.error(error.message),
-  })
-
-  const handleSubmit = () => {
-    const qtyNumber = Number(qty)
-    if (!Number.isInteger(qtyNumber) || qtyNumber < 1) {
-      toast.error('Qty harus integer ≥ 1')
+  const handleSubmit = async () => {
+    const error = validateEmergencyQty(qty)
+    if (error) {
+      toast.error(error)
       return
     }
-    emergencyIn.mutate({ menuId: stock.menuId, qty: qtyNumber, note: note || undefined })
+    try {
+      await onSubmit({ menuId: stock.menuId, qty: Number(qty), note: note || undefined })
+      onClose()
+    } catch {
+      // Pesan error server sudah ditampilkan oleh hook.
+    }
   }
 
   return (
@@ -784,13 +730,7 @@ function EmergencyInModal({
       description="Restock darurat tengah hari."
       size="sm"
       footer={
-        <Button
-          variant="primary"
-          size="md"
-          fullWidth
-          onClick={handleSubmit}
-          loading={emergencyIn.isPending}
-        >
+        <Button variant="primary" size="md" fullWidth onClick={handleSubmit} loading={isSubmitting}>
           Simpan
         </Button>
       }
@@ -802,7 +742,9 @@ function EmergencyInModal({
           inputMode="numeric"
           min={1}
           value={qty}
-          onChange={(event) => setQty(event.target.value)}
+          // Buang semua selain angka → tanda minus / titik tidak bisa diketik sama sekali
+          // (barang masuk selalu positif). Guard di handleSubmit tetap ada sebagai jaring.
+          onChange={(event) => setQty(event.target.value.replace(/[^0-9]/g, ''))}
           placeholder="5"
           autoFocus
           required

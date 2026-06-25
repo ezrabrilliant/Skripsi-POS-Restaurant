@@ -1,27 +1,20 @@
-// REV 2.5 PaymentModal - stateful, 2 mode (single tender / split tender) + Combine
-// Tables overlay. Sebelumnya dumb (subtotal prop + onConfirm callback); sekarang owns
-// query + addPayment/removePayment mutations untuk handle multi-slice payment flow.
+// PaymentModal — TAMPILAN jendela Pembayaran.
 //
-// Props minimal: transactionId + tableNumber (untuk Combine button) + onClose +
-// onSuccess. POSPage hanya pass id target Tx (sudah merged kalau multi-Pesanan).
+// Semua "otak"-nya ada di hook usePaymentFlow; file ini hanya menggambar layarnya
+// (pilih metode, isi nominal, periksa rincian, layar sukses). PaymentModal cukup
+// diberi: id pesanan + nomor meja + onClose + onSuccess.
 //
-// Mode determination:
-//   - payments.length === 0 → default 'single'. Toggle visible.
-//   - payments.length > 0   → forced 'split' (lock toggle, hidden).
+// Layar bisa berubah jadi beberapa keadaan:
+//   - Memuat / gagal memuat metode.
+//   - Form pembayaran (langkah "input" lalu "review").
+//   - Layar sukses setelah lunas (tombol Simpan Struk / Selesai).
 //
-// Discount lock (per backend addPayment superRefine):
-//   - First slice: editable.
-//   - Setelah slice pertama: disabled (display lock + value preserved dari first slice).
+// Dua cara bayar: "Bayar Penuh" (sekali lunas) dan "Bayar Sebagian" (dicicil). Begitu
+// ada cicilan masuk, otomatis terkunci ke mode sebagian. Diskon hanya bisa diisi di
+// pembayaran pertama. Penjelasan alur: docs/penjelasan-kode/ALUR-CART-PEMBAYARAN.md.
 //
-// Aggregate subtotal compute:
-//   - Before first slice: target.subtotal + sum(mergedFromOpen.subtotal). Hitung FE.
-//   - After first slice: backend sudah set target.total = effectiveTotal aggregate-based.
-//
-// Auto-close: useEffect watch transaction.status === 'paid' → setTimeout 600ms → onSuccess()
-// supaya toast sempat tampil sebelum modal tutup.
+// Komponen kecil pembantu ada di bagian bawah file (MethodGrid, PaymentReview, dst).
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Receipt,
   CreditCard,
@@ -35,32 +28,25 @@ import {
 } from 'lucide-react'
 import * as LucideIcons from 'lucide-react'
 import {
-  type PaymentMethod,
   type PaymentMethodView,
   type Transaction,
   type TransactionPayment,
 } from '@/types'
-import { transactionService, type AddPaymentPayload } from '@/services/transactionService'
-import { paymentMethodService } from '@/services/paymentMethodService'
-import { settingsService } from '@/services/settingsService'
 import { formatCurrency, cn } from '@/lib/utils'
-import { calculatePB1 } from '@/lib/decimal'
-import { generateReceiptPdf } from '@/lib/receipt'
 import {
   Dialog,
   Button,
   Input,
   Combobox,
-  type ComboboxOption,
   Badge,
 } from '@/design-system/primitives'
-import { useToast } from '@/design-system/hooks/useToast'
 import CombineTableModal from './CombineTableModal'
 import ReceiptPreview from './ReceiptPreview'
+import ActiveOrdersView from './ActiveOrdersView'
+import { usePaymentFlow, type Mode } from '@/hooks/usePaymentFlow'
 
-/** Resolve nama icon lucide ke komponen React. Fallback CreditCard kalau
- * iconName tidak terdaftar (defensive - backend whitelist tapi data lama
- * atau method custom mungkin saja punya nilai berbeda). */
+/** Ubah nama ikon (teks dari pengaturan) jadi komponen ikon. Kalau namanya tidak
+ * dikenal, pakai ikon kartu sebagai cadangan. */
 function resolveIcon(iconName: string): React.ComponentType<{ className?: string; size?: number; style?: React.CSSProperties }> {
   const Icon = (LucideIcons as unknown as Record<string, React.ComponentType<{ className?: string; size?: number; style?: React.CSSProperties }>>)[iconName]
   return Icon ?? CreditCard
@@ -68,406 +54,102 @@ function resolveIcon(iconName: string): React.ComponentType<{ className?: string
 
 interface PaymentModalProps {
   transactionId: number
-  /** TableId untuk Combine Tables overlay. null = takeaway (combine button hidden). */
+  /** Nomor meja (untuk tombol Gabung Meja). null = bungkus (tombol gabung disembunyikan). */
   tableNumber: number | null
-  /** REV 2.5: Tx IDs di meja yang sama (selain target) yang BISA digabung untuk
-   * dibayar bersama (multi-Pesanan picker). Empty = single Tx mode (no picker).
-   * Default semua tercentang. User bisa uncheck untuk bayar subset saja.
-   * Merge happens INSIDE submit flow (atomic dengan addPayment) - bukan upfront -
-   * supaya cancel tidak meninggalkan merge state stuck di backend. */
+  /** Pesanan lain di meja yang sama yang BISA ikut digabung & dibayar bersama.
+   * Kosong = tidak ada pilihan (bayar satu pesanan saja). Default semua tercentang;
+   * kasir boleh hapus centang untuk bayar sebagian saja. Penggabungan baru terjadi
+   * saat tombol bayar ditekan (bukan di awal), supaya batal tidak meninggalkan
+   * gabungan yang nyangkut. */
   candidateSourceIds?: number[]
+  /** Boleh tampilkan tombol "Gabung Meja Lain"? Hanya saat bayar 1 meja penuh.
+   * Saat "Bayar Pesanan ini saja" (per-pesanan) -> false, gabung disembunyikan. */
+  allowCombine?: boolean
   onClose: () => void
-  /** Dipanggil setelah Tx fully paid (status='paid'). */
+  /** Dipanggil setelah pesanan lunas. */
   onSuccess: () => void
 }
-
-type Mode = 'single' | 'split'
 
 export default function PaymentModal({
   transactionId,
   tableNumber,
   candidateSourceIds = [],
+  allowCombine = false,
   onClose,
   onSuccess,
 }: PaymentModalProps) {
-  const toast = useToast()
-  const queryClient = useQueryClient()
-
-  // REV 2.6: payment methods fetched from /payment-methods master (owner-configurable).
-  // Drop hardcoded PAYMENT_METHODS const. List terbatas (~6-8 entries) + jarang berubah
-  // → staleTime 5 menit aman, refetchOnWindowFocus false.
-  const methodsQuery = useQuery({
-    queryKey: ['paymentMethods', 'active'],
-    queryFn: () => paymentMethodService.list(false),
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-  })
-
-  // REV 2.6: app settings (PB1 toggle + rate). Dipakai untuk preview tax di breakdown
-  // supaya konsisten dengan backend addPayment. Default OFF (resto tidak charge PB1).
-  const { data: appSettings } = useQuery({
-    queryKey: ['settings'],
-    queryFn: settingsService.get,
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-  })
-  // REV 2.12: PB1 hanya ditambahkan ke total PELANGGAN kalau aktif DAN dibebankan
-  // ke pelanggan (taxChargedToCustomer). Kalau ditanggung resto, customer bayar
-  // harga apa adanya → rate 0 (konsisten dengan backend computePb1). Tanpa ini
-  // frontend over-compute (mis. 99k) padahal backend 90k → payment ditolak + merge stuck.
-  const taxRate =
-    appSettings?.taxEnabled && appSettings.taxChargedToCustomer ? appSettings.taxRate / 100 : 0
-
-  // Query target Tx (subscribed - refetch via invalidate setelah mutation).
-  // FIX: refetchOnMount 'always' supaya tiap kali modal dibuka, detail Tx target
-  // selalu di-fetch ulang dari network - override global staleTime 5 menit (main.tsx).
-  // Tanpa ini, reopen modal untuk Tx yang sama dalam 5 menit menyajikan snapshot
-  // basi (mis. subtotal sebelum item target diedit/dihapus). Lihat CombineTableModal:91.
-  const { data: transaction, isLoading: txLoading, isFetching: txFetching } = useQuery({
-    queryKey: ['transaction', transactionId],
-    queryFn: () => transactionService.byId(transactionId),
-    refetchOnWindowFocus: false,
-    refetchOnMount: 'always',
-  })
-
-  // Query open Tx system-wide untuk derive mergedFrom (untuk aggregate subtotal display).
-  // Lightweight - resto cuma punya 9 meja, max ~18 open Tx aktif.
-  // FIX: query ini di-key per transactionId dan TIDAK pernah di-invalidate oleh POSPage
-  // create/delete/updateItem mutations. Tanpa refetchOnMount 'always', reopen modal
-  // (mis. setelah "ngecek" lalu nambah Pesanan) menyajikan daftar open-Tx basi → Pesanan
-  // baru di meja yang sama hilang dari picker + aggregate (bug bayar 47k padahal 77k).
-  const { data: openTxs = [], isFetching: openTxsFetching } = useQuery({
-    queryKey: ['transactions', 'open-merge-source-of', transactionId],
-    queryFn: () => transactionService.list({ status: 'open' }),
-    refetchOnWindowFocus: false,
-    refetchOnMount: 'always',
-  })
-
-  const mergedFromOpen = useMemo(
-    () => openTxs.filter((transaction) => transaction.mergedIntoId === transactionId),
-    [openTxs, transactionId],
-  )
-
-  // REV 2.5: candidate Tx (intra-meja Pesanan lain) untuk picker. Filter:
-  //   - ID di candidateSourceIds prop (POSPage pass dari activeOrders)
-  //   - mergedIntoId === null (skip yang sudah ter-merge, mereka di mergedFromOpen)
-  const candidateTxs = useMemo(
-    () =>
-      openTxs.filter(
-        (transaction) => candidateSourceIds.includes(transaction.id) && transaction.mergedIntoId === null,
-      ),
-    [openTxs, candidateSourceIds],
-  )
-
-  // Form state
-  const [mode, setMode] = useState<Mode>('single')
-  // REV 2.5: selection state untuk picker. Default semua candidates ter-centang
-  // (common case: bayar full meja). Sync ulang kalau prop candidateSourceIds berubah.
-  const [selectedCandidates, setSelectedCandidates] = useState<Set<number>>(
-    () => new Set(candidateSourceIds),
-  )
-  useEffect(() => {
-    setSelectedCandidates(new Set(candidateSourceIds))
-  }, [candidateSourceIds])
-
-  const selectedCandidateTxs = useMemo(
-    () => candidateTxs.filter((transaction) => selectedCandidates.has(transaction.id)),
-    [candidateTxs, selectedCandidates],
-  )
-  // REV 2.6: methodCode = string (code dari master). 'cash' fallback initial pakai
-  // first available method setelah query resolve (lihat effect di bawah).
-  const [methodCode, setMethodCode] = useState<PaymentMethod>('')
-  const [bank, setBank] = useState('')
-  const [discountAmount, setDiscountAmount] = useState(0)
-  const [amount, setAmount] = useState(0)
-  const [combineOpen, setCombineOpen] = useState(false)
-  // REV 2.15: 2-langkah sebelum submit — 'input' lalu 'review' (rincian read-only).
-  const [step, setStep] = useState<'input' | 'review'>('input')
-  // REV 2.15: uang tunai diterima (ephemeral). Hanya relevan saat method.code === 'cash'.
-  const [cashReceived, setCashReceived] = useState(0)
-  // REV 2.15: uang diterima & kembalian dari pembayaran penutup, untuk fase SUKSES + struk.
-  // paidChangeDue di-snapshot dari changeDue saat submit — JANGAN re-derive dari total di
-  // header sukses (pada split dengan slice non-cash sebelumnya, kembalian dihitung atas
-  // sisa tunai = total − Σ non-cash, bukan total penuh; konsisten dengan buildReceiptRows).
-  const [paidCashReceived, setPaidCashReceived] = useState<number | null>(null)
-  const [paidChangeDue, setPaidChangeDue] = useState<number | null>(null)
-
-  // Sync mode: kalau payments sudah ada → force 'split'.
-  useEffect(() => {
-    if (transaction && transaction.payments.length > 0 && mode !== 'split') {
-      setMode('split')
-    }
-  }, [transaction, mode])
-
-  // Kembali ke input kalau mode berganti (mis. single↔split) supaya tak nyangkut di review.
-  useEffect(() => {
-    setStep('input')
-  }, [mode])
-
-  // Hitung aggregate subtotal + sisa.
-  // REV 2.5: aggregate = target + already-merged sources (mergedFromOpen) +
-  // selected candidates from picker (will be merged on submit).
-  const isFirstSlice = !transaction || transaction.payments.length === 0
-  const aggregateSubtotal = useMemo(() => {
-    if (!transaction) return 0
-    if (isFirstSlice) {
-      return (
-        transaction.subtotal +
-        mergedFromOpen.reduce((sum, transaction) => sum + transaction.subtotal, 0) +
-        selectedCandidateTxs.reduce((sum, transaction) => sum + transaction.subtotal, 0)
-      )
-    }
-    // After first slice: backend sudah set transaction.total aggregate-based.
-    // REV 2.6: reverse-derive exact dari field tersimpan (rate-independent, aman
-    // walau PB1 toggle berubah): subtotal = total - taxAmount + discountAmount.
-    return transaction.total - transaction.taxAmount + transaction.discountAmount
-  }, [transaction, mergedFromOpen, selectedCandidateTxs, isFirstSlice])
-
-  // Effective discount (lock setelah first slice).
-  const effectiveDiscount = isFirstSlice ? discountAmount : (transaction?.discountAmount ?? 0)
-
-  const { tax, total, base } = useMemo(
-    () => calculatePB1(aggregateSubtotal, effectiveDiscount, taxRate),
-    [aggregateSubtotal, effectiveDiscount, taxRate],
-  )
-
-  const sumPayments = useMemo(
-    () => (transaction?.payments ?? []).reduce((sum, payment) => sum + payment.amount, 0),
-    [transaction],
-  )
-  const sisa = Math.max(0, total - sumPayments)
-  const isPaid = transaction?.status === 'paid'
-
-  // Default amount: tracking sisa di split mode. Single mode tidak pakai amount input.
-  useEffect(() => {
-    if (mode === 'split' && !isPaid) {
-      setAmount(sisa)
-    }
-  }, [mode, sisa, isPaid])
-
-  // REV 2.12: TIDAK auto-close saat lunas. Tampilkan layar sukses + tombol
-  // "Simpan Struk"/"Selesai" (early-return isPaid di render). onSuccess dipanggil
-  // saat user klik "Selesai".
-
-  // REV 2.6: filter metode pembayaran dinamis berdasarkan flag master di backend:
-  //   - isActive (sudah filtered di list(false) tapi double-check defensive)
-  //   - allowDineIn / allowTakeaway sesuai orderType transaction
-  // Sort by displayOrder ASC supaya owner control urutan visual.
-  // allMethods stable reference via useMemo supaya tidak invalidate filteredMethods setiap render.
-  const allMethods = useMemo<PaymentMethodView[]>(() => methodsQuery.data ?? [], [methodsQuery.data])
-  const filteredMethods = useMemo<PaymentMethodView[]>(() => {
-    if (!transaction) return []
-    return allMethods
-      .filter((method) => method.isActive)
-      .filter((method) => (transaction.orderType === 'dineIn' ? method.allowDineIn : method.allowTakeaway))
-      .sort((methodA, methodB) => methodA.displayOrder - methodB.displayOrder)
-  }, [allMethods, transaction])
-
-  // Auto-pick first available method saat query resolve / orderType change.
-  useEffect(() => {
-    if (!methodCode && filteredMethods.length > 0) {
-      setMethodCode(filteredMethods[0].code)
-    }
-    // Reset kalau current methodCode tidak ada di filteredMethods (mis. switch dineIn↔takeaway).
-    if (methodCode && filteredMethods.length > 0 && !filteredMethods.some((method) => method.code === methodCode)) {
-      setMethodCode(filteredMethods[0].code)
-      setBank('')
-    }
-  }, [methodCode, filteredMethods])
-
-  const selectedMethod = useMemo(
-    () => filteredMethods.find((method) => method.code === methodCode) ?? null,
-    [filteredMethods, methodCode],
-  )
-  const needsBank = selectedMethod?.requiresBank ?? false
-  // REV 2.15: kembalian hanya untuk uang fisik. Diskriminator: code === 'cash' (seed stabil).
-  const isCashMethod = selectedMethod?.code === 'cash'
-  // Nominal yang sedang ditagih di langkah ini (single=total, split=slice).
-  const amountToCharge = mode === 'single' ? total : amount
-  const changeDue = isCashMethod ? Math.max(0, cashReceived - amountToCharge) : 0
-  const cashShort = isCashMethod && cashReceived < amountToCharge
-
-  // Reset uang diterima kalau pindah dari/ke cash atau nominal tagihan berubah.
-  useEffect(() => {
-    setCashReceived(0)
-  }, [methodCode, amountToCharge])
-
-  // REV 2.6: bank options = closed list dari selectedMethod.banks (filter active).
-  // Drop free-text input + localStorage recent-banks. Bank master controlled by owner.
-  const bankOptions = useMemo<ComboboxOption[]>(() => {
-    if (!selectedMethod) return []
-    return selectedMethod.banks
-      .filter((bank) => bank.isActive)
-      .map((bank) => ({ value: bank.name, label: bank.name }))
-  }, [selectedMethod])
-
-  // Mutations
-  const addPayMutation = useMutation({
-    mutationFn: (payload: AddPaymentPayload) =>
-      transactionService.addPayment(transactionId, payload),
-    onSuccess: (updatedTransaction) => {
-      if (updatedTransaction.status === 'paid') {
-        toast.success(`Pembayaran ${formatCurrency(updatedTransaction.total)} berhasil`)
-      } else {
-        toast.success('Slice pembayaran ditambahkan')
-      }
-      // Invalidate Tx + dashboards + table view.
-      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'openTakeaway'] })
-      queryClient.invalidateQueries({ queryKey: ['cashierDashboard'] })
-      queryClient.invalidateQueries({ queryKey: ['ownerReport'] })
-      queryClient.invalidateQueries({ queryKey: ['menus', 'pos'] })
-      // Reset form fields untuk slice berikutnya (split mode).
-      if (updatedTransaction.status !== 'paid') {
-        setBank('')
-        // amount akan re-default ke sisa via effect
-      }
-    },
-    onError: (error: Error) => toast.error(error.message || 'Gagal proses pembayaran'),
-  })
-
-  const removePayMutation = useMutation({
-    mutationFn: (paymentId: number) =>
-      transactionService.removePayment(transactionId, paymentId),
-    onSuccess: () => {
-      toast.success('Slice pembayaran dihapus')
-      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
-    },
-    onError: (error: Error) => toast.error(error.message || 'Gagal hapus slice'),
-  })
-
-  // REV 2.5: unmerge - lepas source meja dari gabungan. Hanya valid kalau target
-  // belum ada payment slice (aggregate belum locked). Sekaligus refetch open Tx
-  // list supaya mergedFromOpen ter-update + tableNumber-nya muncul lagi di TablesPage.
-  const unmergeMutation = useMutation({
-    mutationFn: (sourceId: number) => transactionService.unmerge(sourceId),
-    onSuccess: () => {
-      toast.success('Meja dilepas dari gabungan')
-      queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-      queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
-    },
-    onError: (error: Error) => toast.error(error.message || 'Gagal lepas merge'),
-  })
-
-  // Handlers
-  // REV 2.5: konfirmasi terakhir sebelum mutate - safety net untuk mengurangi miss-click
-  // kasir saat input cepat. Pesan kontekstual: include method + bank + diskon (single)
-  // atau sisa-after + lunas hint (split). Sekali user click "Ya", payment ter-record
-  // permanently di backend (cuma bisa di-remove via Trash button per slice di split mode).
-  // REV 2.15: tombol "Lanjut" di INPUT — validasi lalu pindah ke REVIEW (tidak mutate).
-  const handleSingleNext = (e: FormEvent) => {
-    e.preventDefault()
-    if (singleSubmitDisabled) return
-    setStep('review')
-  }
-
-  // Submit nyata dari layar REVIEW.
-  const doSubmitSingle = () => {
-    if (!transaction || isPaid || !selectedMethod) return
-    const finalBank = needsBank ? bank.trim() : undefined
-    setPaidCashReceived(isCashMethod ? cashReceived : null)
-    setPaidChangeDue(isCashMethod ? changeDue : null)
-    addPayMutation.mutate({
-      method: selectedMethod.code,
-      bank: finalBank,
-      amount: total,
-      discountAmount,
-      mergeSourceIds: selectedCandidateTxs.map((transaction) => transaction.id),
-    })
-  }
-
-  const handleSliceNext = (e: FormEvent) => {
-    e.preventDefault()
-    if (sliceSubmitDisabled) return
-    setStep('review')
-  }
-
-  const doSubmitSlice = () => {
-    if (!transaction || isPaid || !selectedMethod) return
-    const finalBank = needsBank ? bank.trim() : undefined
-    setPaidCashReceived(isCashMethod ? cashReceived : null)
-    setPaidChangeDue(isCashMethod ? changeDue : null)
-    addPayMutation.mutate({
-      method: selectedMethod.code,
-      bank: finalBank,
-      amount,
-      discountAmount: isFirstSlice ? discountAmount : undefined,
-      mergeSourceIds: isFirstSlice ? selectedCandidateTxs.map((transaction) => transaction.id) : undefined,
-    })
-  }
-
-  const handleRemoveSlice = (paymentId: number) => {
-    removePayMutation.mutate(paymentId)
-  }
-
-  const handleCombineSuccess = () => {
-    setCombineOpen(false)
-    queryClient.invalidateQueries({ queryKey: ['transaction', transactionId] })
-    queryClient.invalidateQueries({ queryKey: ['transactions', 'open-merge-source-of', transactionId] })
-    queryClient.invalidateQueries({ queryKey: ['transactions', 'open-today'] })
-    queryClient.invalidateQueries({ queryKey: ['transactions', 'byTable', tableNumber] })
-  }
-
-  // REV 2.12: generate + unduh struk PDF dari transaksi yang sudah dibayar.
-  // Identitas + tarif dari appSettings; label metode dari master payment_methods.
-  // REV 2.15: opsi struk bersama (layar + PDF). cashReceived ephemeral dari pembayaran penutup.
-  const receiptOptions = useMemo(
-    () => ({
-      identity: appSettings
-        ? {
-            restaurantName: appSettings.restaurantName,
-            restaurantAddress: appSettings.restaurantAddress,
-            openingHours: appSettings.openingHours,
-            restaurantPhone: appSettings.restaurantPhone,
-            restaurantLogoUrl: appSettings.restaurantLogoUrl,
-          }
-        : null,
-      taxRate: appSettings?.taxRate ?? 10,
-      paymentLabel: (code: string) => allMethods.find((method) => method.code === code)?.label ?? code,
-      cashReceived: paidCashReceived ?? undefined,
-    }),
-    [appSettings, allMethods, paidCashReceived],
-  )
-
-  const handlePrintReceipt = () => {
-    if (!transaction) return
-    generateReceiptPdf(transaction, receiptOptions)
-  }
-
-  // Submit disable conditions
-  const submitting = addPayMutation.isPending
-  // FIX: pas first slice, aggregate + daftar candidate dihitung dari query transaction +
-  // openTxs. Selama keduanya masih refetch on mount (refetchOnMount 'always'), angka yang
-  // tampil masih dari cache & bisa basi - blokir submit dulu supaya kasir tidak meng-confirm
-  // nominal stale (mis. 47k padahal 77k). Sub-detik di network normal. Slice ke-2+ tidak
-  // terpengaruh (total sudah locked di Tx.total server-side saat first slice).
-  const firstSliceDataStale = isFirstSlice && (txFetching || openTxsFetching)
-  const singleSubmitDisabled =
-    submitting ||
-    firstSliceDataStale ||
-    !selectedMethod ||
-    (needsBank && !bank.trim()) ||
-    discountAmount > aggregateSubtotal ||
-    aggregateSubtotal <= 0 ||
-    cashShort
-
-  const sliceSubmitDisabled =
-    submitting ||
-    firstSliceDataStale ||
-    !selectedMethod ||
-    amount <= 0 ||
-    amount > sisa ||
-    (needsBank && !bank.trim()) ||
-    (isFirstSlice && discountAmount > aggregateSubtotal) ||
-    cashShort
+  // Semua data + hitungan + aksi diambil dari hook usePaymentFlow. File ini cuma menampilkan.
+  const {
+    // data + status memuat
+    transaction,
+    isTransactionLoading,
+    isMethodsLoading,
+    isMethodsError,
+    appSettings,
+    allMethods,
+    filteredMethods,
+    // hasil hitungan untuk ditampilkan
+    mergedFromOpen,
+    candidateTxs,
+    selectedCandidateTxs,
+    hasInterTableMerge,
+    isFirstSlice,
+    aggregateSubtotal,
+    effectiveDiscount,
+    base,
+    tax,
+    total,
+    sumPayments,
+    sisa,
+    isPaid,
+    selectedMethod,
+    needsBank,
+    isCashMethod,
+    changeDue,
+    cashShort,
+    bankOptions,
+    modeToggleHidden,
+    showCombineButton,
+    receiptOptions,
+    singleSubmitDisabled,
+    sliceSubmitDisabled,
+    submitting,
+    isRemovingPayment,
+    isUnmerging,
+    totalChange,
+    // ingatan form (dibaca & diubah tampilan)
+    mode,
+    setMode,
+    step,
+    setStep,
+    methodCode,
+    setMethodCode,
+    bank,
+    setBank,
+    discountAmount,
+    setDiscountAmount,
+    amount,
+    setAmount,
+    cashReceived,
+    setCashReceived,
+    combineOpen,
+    setCombineOpen,
+    selectedCandidates,
+    setSelectedCandidates,
+    // aksi
+    unmerge,
+    handleSingleNext,
+    handleSliceNext,
+    doSubmitSingle,
+    doSubmitSlice,
+    doSettleFree,
+    handleRemoveSlice,
+    handleCombineSuccess,
+    handlePrintReceipt,
+  } = usePaymentFlow({ transactionId, tableNumber, candidateSourceIds, allowCombine })
 
   // Render
-  if (txLoading || !transaction || methodsQuery.isLoading) {
+  if (isTransactionLoading || !transaction || isMethodsLoading) {
     return (
       <Dialog
         open
@@ -482,7 +164,7 @@ export default function PaymentModal({
     )
   }
 
-  if (methodsQuery.isError) {
+  if (isMethodsError) {
     return (
       <Dialog
         open
@@ -497,7 +179,7 @@ export default function PaymentModal({
     )
   }
 
-  // REV 2.12: layar sukses pasca-bayar (TIDAK auto-close). Simpan struk / Selesai.
+  // Layar sukses setelah lunas (tidak menutup sendiri). Tombol: Simpan Struk / Selesai.
   if (isPaid) {
     return (
       <Dialog
@@ -546,11 +228,11 @@ export default function PaymentModal({
             <p className="text-body-sm text-neutral-600">
               Total dibayar{' '}
               <span className="font-bold text-neutral-900 tabular-nums">{formatCurrency(transaction.total)}</span>
-              {paidChangeDue != null && paidChangeDue > 0 && (
+              {totalChange > 0 && (
                 <>
                   {' · '}Kembalian{' '}
                   <span className="font-bold text-success-700 tabular-nums">
-                    {formatCurrency(paidChangeDue)}
+                    {formatCurrency(totalChange)}
                   </span>
                 </>
               )}
@@ -561,9 +243,6 @@ export default function PaymentModal({
       </Dialog>
     )
   }
-
-  const modeToggleHidden = transaction.payments.length > 0
-  const showCombineButton = tableNumber !== null && !isPaid
 
   return (
     <>
@@ -586,29 +265,36 @@ export default function PaymentModal({
             Tx #{transaction.id}
             {tableNumber !== null && ` · Meja ${tableNumber}`}
             {(() => {
-              // REV 2.5: description text dinamis berdasar source meja.
-              //   - All intra-meja → "+ N pesanan" (multi-Pesanan REV 2.4)
-              //   - All inter-meja → "+ N meja digabung" (Combine Tables REV 2.5)
-              //   - Mixed       → "+ N tagihan digabung" (generic)
+              // Teks tambahan tergantung asal gabungan:
+              //   - semua dari meja ini  -> "+ N pesanan"
+              //   - semua dari meja lain -> "+ N meja digabung" (hitung MEJA berbeda,
+              //     bukan jumlah pesanan — gabung sifatnya per-meja)
+              //   - campuran             -> "N tagihan digabung"
               if (mergedFromOpen.length === 0) {
                 return null
               }
-              const intraCount = mergedFromOpen.filter(
+              const intraSources = mergedFromOpen.filter(
                 (source) => tableNumber !== null && source.tableNumber === tableNumber,
-              ).length
-              const interCount = mergedFromOpen.length - intraCount
-              if (interCount === 0) {
+              )
+              const interSources = mergedFromOpen.filter(
+                (source) => tableNumber === null || source.tableNumber !== tableNumber,
+              )
+              const intraCount = intraSources.length
+              const interTableCount = new Set(
+                interSources.map((source) => source.tableNumber),
+              ).size
+              if (interSources.length === 0) {
                 return ` · + ${intraCount} pesanan`
               }
               if (intraCount === 0) {
-                return ` · + ${interCount} meja digabung`
+                return ` · + ${interTableCount} meja digabung`
               }
-              return ` · ${mergedFromOpen.length} tagihan digabung`
+              return ` · ${interTableCount} meja digabung`
             })()}
           </span>
         }
         size="md"
-        preventOutsideClose={submitting || removePayMutation.isPending}
+        preventOutsideClose={submitting || isRemovingPayment}
         footer={
           step === 'review' ? (
             <div className="flex gap-2 w-full">
@@ -627,13 +313,25 @@ export default function PaymentModal({
               </Button>
             </div>
           ) : mode === 'single' ? (
-            <Button
-              variant="primary" size="lg" fullWidth
-              form="payment-single-form" type="submit"
-              disabled={singleSubmitDisabled}
-            >
-              {`Lanjut · ${formatCurrency(total)}`}
-            </Button>
+            total <= 0 ? (
+              // Tagihan gratis (Total Rp 0): tutup tanpa pembayaran, langsung (tanpa review).
+              <Button
+                variant="primary" size="lg" fullWidth
+                loading={submitting}
+                disabled={submitting}
+                onClick={doSettleFree}
+              >
+                Tandai Lunas — Gratis (Rp 0)
+              </Button>
+            ) : (
+              <Button
+                variant="primary" size="lg" fullWidth
+                form="payment-single-form" type="submit"
+                disabled={singleSubmitDisabled}
+              >
+                {`Lanjut · ${formatCurrency(total)}`}
+              </Button>
+            )
           ) : (
             <Button
               variant="primary" size="lg" fullWidth
@@ -647,8 +345,9 @@ export default function PaymentModal({
         }
       >
         <div className="space-y-4">
-          {/* Combine Tables + Mode toggle row */}
-          {(showCombineButton || !modeToggleHidden) && (
+          {/* Tombol Gabung Meja + pilihan Penuh/Sebagian - HANYA di langkah isi. Di langkah
+              review, isi tagihan dikunci (tak boleh gabung/ganti mode), cuma boleh konfirmasi. */}
+          {step === 'input' && (showCombineButton || !modeToggleHidden) && (
             <div className="flex flex-wrap gap-2">
               {showCombineButton && (
                 <Button
@@ -667,11 +366,12 @@ export default function PaymentModal({
             </div>
           )}
 
-          {/* REV 2.5: PesananPickerPanel - intra-meja multi-Pesanan picker.
-              User pilih Pesanan mana yang dibayar bersama via checkbox. Default
-              semua tercentang. Merge happens on submit (atomic dengan addPayment).
-              Hanya tampil saat first slice + ada candidates un-merged. */}
-          {transaction && isFirstSlice && candidateTxs.length > 0 && (
+          {/* Pemilih pesanan satu meja: centang pesanan mana saja yang dibayar bersama.
+              Default semua tercentang. Penggabungan terjadi saat bayar. Hanya muncul di
+              pembayaran pertama + masih ada pesanan yang bisa digabung. Begitu meja lain
+              digabung, seluruh meja jadi satu tagihan -> pemilih disembunyikan (tidak boleh
+              lagi bayar sebagian pesanan saja). */}
+          {step === 'input' && transaction && isFirstSlice && candidateTxs.length > 0 && !hasInterTableMerge && (
             <PesananPickerPanel
               targetTransaction={transaction}
               candidates={candidateTxs}
@@ -698,22 +398,21 @@ export default function PaymentModal({
             />
           )}
 
-          {/* REV 2.5: MergedSourcesPanel - sources yang SUDAH merged via backend
-              (umumnya dari Combine Tables inter-meja, atau intra leftover dari
-              failed payment retry). Beda dari PesananPickerPanel (yang masih
-              candidate, belum merged). Unlink available untuk lepas kalau salah. */}
-          {mergedFromOpen.length > 0 && (
+          {/* Daftar pesanan yang SUDAH digabung (mis. dari Gabung Meja). Beda dari pemilih
+              di atas yang masih sekadar kandidat. Ada tombol lepas kalau salah gabung. */}
+          {step === 'input' && mergedFromOpen.length > 0 && (
             <MergedSourcesPanel
+              targetTransaction={transaction}
               sources={mergedFromOpen}
               targetTableNumber={tableNumber}
-              onUnmerge={(sourceId) => unmergeMutation.mutate(sourceId)}
-              unmerging={unmergeMutation.isPending}
+              onUnmerge={(sourceIds) => unmerge(sourceIds)}
+              unmerging={isUnmerging}
               locked={transaction.payments.length > 0 || isPaid}
             />
           )}
 
-          {/* Sisa indicator - split mode only */}
-          {mode === 'split' && (
+          {/* Ringkasan Total / Sudah Bayar / Sisa - hanya mode cicil + langkah isi. */}
+          {step === 'input' && mode === 'split' && (
             <div
               className={cn(
                 'rounded-xl border p-3 tabular-nums',
@@ -739,58 +438,70 @@ export default function PaymentModal({
             </div>
           )}
 
-          {/* Slice list - split mode only, kalau ada slices */}
-          {mode === 'split' && transaction.payments.length > 0 && (
+          {/* Daftar cicilan yang sudah masuk - hanya mode cicil + langkah isi (tombol hapus
+              cicilan tidak boleh muncul di langkah review). */}
+          {step === 'input' && mode === 'split' && transaction.payments.length > 0 && (
             <PaymentSlicesList
               slices={transaction.payments}
               methods={allMethods}
               onRemove={handleRemoveSlice}
-              removing={removePayMutation.isPending}
+              removing={isRemovingPayment}
               locked={isPaid}
             />
           )}
 
-          {/* Form submit area - hidden saat sudah paid */}
+          {/* Area form isian - disembunyikan kalau sudah lunas */}
           {!isPaid && step === 'input' && (
             <>
               {mode === 'single' ? (
                 <form id="payment-single-form" onSubmit={handleSingleNext} className="space-y-4">
-                  <MethodGrid
-                    methods={filteredMethods}
-                    selectedCode={methodCode}
-                    onChange={(method) => {
-                      setMethodCode(method.code)
-                      if (!method.requiresBank) {
-                        setBank('')
-                      }
-                    }}
-                  />
-                  {needsBank && (
-                    <div>
-                      <Combobox
-                        label={`Bank (${selectedMethod?.label})`}
-                        value={bank}
-                        onValueChange={setBank}
-                        options={bankOptions}
-                        placeholder="Pilih bank..."
-                        searchPlaceholder="Cari nama bank..."
-                        emptyText="Tidak ada bank cocok"
-                        error={
-                          bankOptions.length === 0
-                            ? 'Belum ada bank aktif untuk metode ini. Hubungi owner.'
-                            : undefined
-                        }
+                  {/* Total > 0: pilih metode + bank + uang diterima. Total = 0 (gratis):
+                      semua itu tak perlu -> tampilkan catatan; tutup lewat tombol di bawah. */}
+                  {total > 0 ? (
+                    <>
+                      <MethodGrid
+                        methods={filteredMethods}
+                        selectedCode={methodCode}
+                        onChange={(method) => {
+                          setMethodCode(method.code)
+                          if (!method.requiresBank) {
+                            setBank('')
+                          }
+                        }}
                       />
+                      {needsBank && (
+                        <div>
+                          <Combobox
+                            label={`Bank (${selectedMethod?.label})`}
+                            value={bank}
+                            onValueChange={setBank}
+                            options={bankOptions}
+                            placeholder="Pilih bank..."
+                            searchPlaceholder="Cari nama bank..."
+                            emptyText="Tidak ada bank cocok"
+                            error={
+                              bankOptions.length === 0
+                                ? 'Belum ada bank aktif untuk metode ini. Hubungi owner.'
+                                : undefined
+                            }
+                          />
+                        </div>
+                      )}
+                      {isCashMethod && (
+                        <CashTenderInput
+                          amountToCharge={total}
+                          value={cashReceived}
+                          onChange={setCashReceived}
+                          shortError={cashShort}
+                          changeDue={changeDue}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <div className="rounded-xl border border-success-200 bg-success-50/60 p-3 text-body-sm text-success-800">
+                      Tagihan ini <span className="font-semibold">gratis</span> (diskon penuh) —
+                      tidak ada pembayaran. Tekan tombol di bawah untuk menandai lunas.
                     </div>
-                  )}
-                  {isCashMethod && (
-                    <CashTenderInput
-                      amountToCharge={total}
-                      value={cashReceived}
-                      onChange={setCashReceived}
-                      shortError={cashShort}
-                      changeDue={changeDue}
-                    />
                   )}
                   <Input
                     label="Diskon (opsional)"
@@ -802,7 +513,7 @@ export default function PaymentModal({
                     }
                     min={0}
                     max={aggregateSubtotal}
-                    // step=100 (ratusan) - min unit mata uang Indonesia.
+                    // Naik/turun per Rp 100 (pecahan terkecil rupiah).
                     step={100}
                     placeholder="0"
                     error={
@@ -810,7 +521,7 @@ export default function PaymentModal({
                         ? 'Diskon tidak boleh melebihi subtotal.'
                         : undefined
                     }
-                    helper="Pakai untuk pelanggan langganan / promo manual."
+                    helper="Input diskon manual."
                   />
                   <PaymentBreakdown
                     subtotal={aggregateSubtotal}
@@ -819,6 +530,7 @@ export default function PaymentModal({
                     tax={tax}
                     total={total}
                     taxRatePercent={appSettings?.taxEnabled && appSettings.taxChargedToCustomer ? appSettings.taxRate : 0}
+                    alreadyPaid={0}
                   />
                 </form>
               ) : (
@@ -858,15 +570,12 @@ export default function PaymentModal({
                       inputMode="numeric"
                       value={amount || ''}
                       onChange={(event) => setAmount(Math.max(0, Number(event.target.value) || 0))}
-                      // HTML5 number validation: nilai valid = (value - min) / step integer.
-                      // min=100 + step=100 → boundary 100, 200, ..., 20000 ✓.
-                      // Sebelumnya min=1 + step=100 → boundary 1, 101, ..., 19901, 20001
-                      // → input 20000 reject. min=100 = pembayaran minimal Rp 100 (1 unit
-                      // mata uang terkecil), masuk akal.
+                      // Aturan kolom angka HTML: nilainya harus kelipatan dari step, dihitung
+                      // mulai dari min. Pakai min=100 + step=100 supaya nominal genap ratusan
+                      // (mis. 20.000) tetap diterima. min=100 = bayar minimal Rp 100.
                       min={100}
                       max={sisa}
-                      // step=100 - min unit mata uang Indonesia adalah ratusan (Rp 100).
-                      // Tidak ada koin/uang puluhan/satuan.
+                      // Naik/turun per Rp 100 (tidak ada pecahan di bawah itu).
                       step={100}
                       placeholder="0"
                       error={
@@ -905,7 +614,7 @@ export default function PaymentModal({
                     }
                     min={0}
                     max={aggregateSubtotal}
-                    // step=100 (ratusan) - min unit mata uang Indonesia.
+                    // Naik/turun per Rp 100 (pecahan terkecil rupiah).
                     step={100}
                     placeholder="0"
                     disabled={!isFirstSlice}
@@ -927,6 +636,7 @@ export default function PaymentModal({
                     tax={tax}
                     total={total}
                     taxRatePercent={appSettings?.taxEnabled && appSettings.taxChargedToCustomer ? appSettings.taxRate : 0}
+                    alreadyPaid={sumPayments}
                   />
                 </form>
               )}
@@ -946,6 +656,7 @@ export default function PaymentModal({
               methodLabel={`${selectedMethod?.label ?? ''}${needsBank && bank ? ` · ${bank}` : ''}`}
               sliceAmount={mode === 'split' ? amount : total}
               sisaAfter={mode === 'split' ? Math.max(0, sisa - amount) : 0}
+              alreadyPaid={mode === 'split' ? sumPayments : 0}
               cashReceived={isCashMethod ? cashReceived : null}
               changeDue={changeDue}
             />
@@ -970,22 +681,25 @@ export default function PaymentModal({
 // ============================================================
 
 function MergedSourcesPanel({
+  targetTransaction,
   sources,
   targetTableNumber,
   onUnmerge,
   unmerging,
   locked,
 }: {
+  targetTransaction: Transaction
   sources: Transaction[]
   targetTableNumber: number | null
-  onUnmerge: (sourceId: number) => void
+  /** Lepas SATU MEJA: daftar id semua pesanan meja itu (gabung sifatnya per-meja). */
+  onUnmerge: (sourceIds: number[]) => void
   unmerging: boolean
   locked: boolean
 }) {
-  // Pisah intra-meja (Add Round REV 2.4 - multi-Pesanan di meja yang sama) vs
-  // inter-meja (Combine Tables REV 2.5 - gabung dari meja berbeda). Backend
-  // mergeBills dipakai untuk dua use case, tapi UX label harus beda supaya
-  // user tidak bingung ("Tagihan gabungan dari Meja 8 ke Meja 8" = misleading).
+  // Pisahkan gabungan dari meja yang SAMA (pesanan satu meja yang dibayar bersama) vs dari
+  // meja LAIN (Gabung Meja). Ditampilkan beda: yang se-meja tampil sebagai daftar pesanan
+  // biasa (Pesanan #1, #2) seperti di keranjang — bukan "pesanan tambahan" — supaya tidak
+  // membingungkan ("gabungan dari Meja 1 ke Meja 1" terdengar aneh).
   const intraSources = sources.filter(
     (source) => targetTableNumber !== null && source.tableNumber === targetTableNumber,
   )
@@ -993,31 +707,26 @@ function MergedSourcesPanel({
     (source) => targetTableNumber === null || source.tableNumber !== targetTableNumber,
   )
 
+  // Pesanan satu meja yang dibayar bersama: induk + pesanan se-meja yang digabung, diurut
+  // by waktu buat -> tampil Pesanan #1, #2 (read-only, sama persis dengan tampilan keranjang).
+  const sameTableOrders = [targetTransaction, ...intraSources].sort((orderA, orderB) =>
+    orderA.createdAt.localeCompare(orderB.createdAt),
+  )
+
   return (
     <div className="space-y-2">
       {intraSources.length > 0 && (
-        <SourcesSection
-          title={`Pesanan tambahan di meja ini (${intraSources.length})`}
-          sources={intraSources}
-          rowLabel={(source) =>
-            `Pesanan tambahan${source.tableNumber === null ? ' (takeaway)' : ''}`
-          }
-          unlinkHint="kembalikan jadi pesanan terpisah"
-          onUnmerge={onUnmerge}
-          unmerging={unmerging}
-          locked={locked}
-        />
+        <div className="space-y-2">
+          <p className="text-label text-neutral-600">
+            {targetTableNumber !== null ? `Pesanan Meja ${targetTableNumber}` : 'Pesanan'}
+          </p>
+          <ActiveOrdersView orders={sameTableOrders} />
+        </div>
       )}
       {interSources.length > 0 && (
-        <SourcesSection
-          title={`Tagihan gabungan dari meja lain (${interSources.length})`}
+        <MergedTablesSection
           sources={interSources}
-          rowLabel={(source) => (source.tableNumber !== null ? `Meja ${source.tableNumber}` : 'Takeaway')}
-          unlinkHint={
-            targetTableNumber !== null
-              ? `lepas dari gabungan Meja ${targetTableNumber}`
-              : 'lepas dari gabungan'
-          }
+          targetTableNumber={targetTableNumber}
           onUnmerge={onUnmerge}
           unmerging={unmerging}
           locked={locked}
@@ -1027,27 +736,58 @@ function MergedSourcesPanel({
   )
 }
 
-function SourcesSection({
-  title,
+/** Satu baris per MEJA sumber (bukan per pesanan). Gabung sifatnya meja-per-meja: kalau
+ * Meja 8 punya 2 pesanan, tetap tampil satu baris "Meja 8" dengan total tagihannya, dan
+ * tombol lepas melepas SEMUA pesanan Meja 8 sekaligus. */
+function MergedTablesSection({
   sources,
-  rowLabel,
-  unlinkHint,
+  targetTableNumber,
   onUnmerge,
   unmerging,
   locked,
 }: {
-  title: string
   sources: Transaction[]
-  rowLabel: (source: Transaction) => string
-  unlinkHint: string
-  onUnmerge: (sourceId: number) => void
+  targetTableNumber: number | null
+  onUnmerge: (sourceIds: number[]) => void
   unmerging: boolean
   locked: boolean
 }) {
+  // Kelompokkan pesanan sumber per nomor meja -> satu kartu = satu meja.
+  const groups: {
+    tableNumber: number | null
+    label: string
+    orderIds: number[]
+    itemCount: number
+    subtotal: number
+  }[] = []
+  for (const source of sources) {
+    const existingGroup = groups.find((group) => group.tableNumber === source.tableNumber)
+    if (existingGroup) {
+      existingGroup.orderIds.push(source.id)
+      existingGroup.itemCount += source.items.length
+      existingGroup.subtotal += source.subtotal
+    } else {
+      groups.push({
+        tableNumber: source.tableNumber,
+        label: source.tableNumber !== null ? `Meja ${source.tableNumber}` : 'Takeaway',
+        orderIds: [source.id],
+        itemCount: source.items.length,
+        subtotal: source.subtotal,
+      })
+    }
+  }
+
+  const unlinkHint =
+    targetTableNumber !== null
+      ? `lepas dari gabungan Meja ${targetTableNumber}`
+      : 'lepas dari gabungan'
+
   return (
     <div className="rounded-xl border border-primary-200 bg-primary-50/40 p-3 space-y-2">
       <div className="flex items-baseline justify-between gap-2">
-        <p className="text-label text-primary-800">{title}</p>
+        <p className="text-label text-primary-800">
+          Meja digabung ({groups.length})
+        </p>
         {locked && (
           <span className="text-caption text-neutral-500 italic">
             Terkunci (sudah ada pembayaran)
@@ -1055,47 +795,41 @@ function SourcesSection({
         )}
       </div>
       <ul className="space-y-1.5">
-        {sources.map((source) => {
-          const label = rowLabel(source)
-          return (
-            <li
-              key={source.id}
-              className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-primary-100"
-            >
-              <div className="flex-1 min-w-0">
-                <p className="text-body-sm font-medium text-neutral-900 inline-flex items-center gap-2">
-                  {label}
-                  <Badge tone="neutral" size="sm">
-                    Tx #{source.id}
-                  </Badge>
-                  <span className="text-caption text-neutral-500">
-                    {source.items.length} item
-                  </span>
-                </p>
-              </div>
-              <span className="text-body-sm font-semibold text-neutral-900 tabular-nums whitespace-nowrap">
-                {formatCurrency(source.subtotal)}
-              </span>
-              {!locked && (
-                <button
-                  type="button"
-                  onClick={() => onUnmerge(source.id)}
-                  disabled={unmerging}
-                  aria-label={`Lepas ${label} - ${unlinkHint}`}
-                  title={`Lepas ${label} - ${unlinkHint}`}
-                  className={cn(
-                    'h-8 w-8 inline-flex items-center justify-center rounded-md text-neutral-500 transition-colors',
-                    'hover:bg-warning-50 hover:text-warning-700 active:bg-warning-100',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning-500/40',
-                    'disabled:opacity-40 disabled:cursor-not-allowed',
-                  )}
-                >
-                  <Unlink className="w-4 h-4" />
-                </button>
-              )}
-            </li>
-          )
-        })}
+        {groups.map((group) => (
+          <li
+            key={group.label}
+            className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-primary-100"
+          >
+            <div className="flex-1 min-w-0">
+              <p className="text-body-sm font-medium text-neutral-900 inline-flex items-center gap-2">
+                {group.label}
+                <span className="text-caption text-neutral-500">
+                  {group.itemCount} item
+                </span>
+              </p>
+            </div>
+            <span className="text-body-sm font-semibold text-neutral-900 tabular-nums whitespace-nowrap">
+              {formatCurrency(group.subtotal)}
+            </span>
+            {!locked && (
+              <button
+                type="button"
+                onClick={() => onUnmerge(group.orderIds)}
+                disabled={unmerging}
+                aria-label={`Lepas ${group.label} - ${unlinkHint}`}
+                title={`Lepas ${group.label} - ${unlinkHint}`}
+                className={cn(
+                  'h-8 w-8 inline-flex items-center justify-center rounded-md text-neutral-500 transition-colors',
+                  'hover:bg-warning-50 hover:text-warning-700 active:bg-warning-100',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning-500/40',
+                  'disabled:opacity-40 disabled:cursor-not-allowed',
+                )}
+              >
+                <Unlink className="w-4 h-4" />
+              </button>
+            )}
+          </li>
+        ))}
       </ul>
     </div>
   )
@@ -1116,7 +850,7 @@ function PesananPickerPanel({
   onSelectAll: (all: boolean) => void
   locked: boolean
 }) {
-  // Sequence number per meja: sort target + candidates by createdAt asc, indexOf+1.
+  // Nomor urut pesanan per meja: urutkan dari yang paling lama, lalu beri nomor 1, 2, ...
   const allByTime = [targetTransaction, ...candidates].sort((transactionA, transactionB) =>
     transactionA.createdAt.localeCompare(transactionB.createdAt),
   )
@@ -1146,10 +880,8 @@ function PesananPickerPanel({
         )}
       </div>
       <ul className="space-y-1.5">
-        {/* gimana caranya agar tidak lagi mendisable target transaction, jadi boleh bebas enable/disable transaksi */}
 
-
-        {/* Target row - always checked, locked. Selalu jadi penerima payment. */}
+        {/* Baris target - selalu tercentang & terkunci. Selalu jadi penerima pembayaran. */}
         <PesananPickerRow
           transaction={targetTransaction}
           sequence={seqOf(targetTransaction.id)}
@@ -1158,7 +890,7 @@ function PesananPickerPanel({
           lockReason="target pembayaran"
           onToggle={() => {}}
         />
-        {/* Candidate rows - toggleable */}
+        {/* Baris kandidat - bisa dicentang/tidak */}
         {candidates.map((candidate) => (
           <PesananPickerRow
             key={candidate.id}
@@ -1283,7 +1015,7 @@ function MethodGrid({
   selectedCode,
   onChange,
 }: {
-  /** REV 2.6: filtered list dari /payment-methods master (isActive + allowDineIn/Takeaway). */
+  /** Daftar metode yang sudah disaring (aktif + sesuai jenis pesanan). */
   methods: PaymentMethodView[]
   selectedCode: string
   onChange: (method: PaymentMethodView) => void
@@ -1302,7 +1034,7 @@ function MethodGrid({
         {methods.map((method) => {
           const Icon = resolveIcon(method.iconName)
           const active = selectedCode === method.code
-          // Gunakan colorHex dari master untuk accent ring + icon tint kalau active.
+          // Pakai warna metode (dari pengaturan) untuk garis + ikon saat dipilih.
           return (
             <button
               key={method.code}
@@ -1344,7 +1076,7 @@ function PaymentSlicesList({
   locked,
 }: {
   slices: TransactionPayment[]
-  /** REV 2.6: list payment methods master untuk lookup label + icon per slice. */
+  /** Daftar metode pembayaran, untuk mencari label + ikon tiap cicilan. */
   methods: PaymentMethodView[]
   onRemove: (paymentId: number) => void
   removing: boolean
@@ -1421,7 +1153,7 @@ function CashTenderInput({
   shortError: boolean
   changeDue: number
 }) {
-  // Saran cepat: uang pas + pembulatan ke atas (5k/10k/20k/50k/100k) yang > tagihan.
+  // Tombol saran cepat: uang pas + pembulatan ke atas (5rb/10rb/20rb/50rb/100rb) di atas tagihan.
   const presets = Array.from(
     new Set(
       [amountToCharge, ...[5000, 10000, 20000, 50000, 100000].map((denomination) => Math.ceil(amountToCharge / denomination) * denomination)]
@@ -1430,6 +1162,12 @@ function CashTenderInput({
   )
     .sort((amountA, amountB) => amountA - amountB)
     .slice(0, 4)
+  // Batas wajar uang diterima: tagihan dibulatkan ke ATAS ke kelipatan Rp 100.000
+  // (lembar terbesar). Mis. tagihan 145.000 -> maks 200.000. Lebih dari itu berarti
+  // memberi lembar 100rb ekstra yang pasti balik. Nilai tetap bebas diketik; kalau
+  // kelewatan ditandai error + tombol Lanjut dimatikan.
+  const cashMax = Math.ceil(amountToCharge / 100000) * 100000
+  const isOverMax = value > cashMax
   return (
     <div className="space-y-2">
       <Input
@@ -1439,9 +1177,17 @@ function CashTenderInput({
         value={value || ''}
         onChange={(event) => onChange(Math.max(0, Number(event.target.value) || 0))}
         min={0}
+        max={cashMax}
         step={100}
         placeholder="0"
-        error={shortError ? `Kurang dari tagihan (${formatCurrency(amountToCharge)})` : undefined}
+        error={
+          shortError
+            ? `Kurang dari tagihan (${formatCurrency(amountToCharge)})`
+            : isOverMax
+              ? `Maksimal ${formatCurrency(cashMax)}`
+              : undefined
+        }
+        helper={!shortError && !isOverMax ? `Maks ${formatCurrency(cashMax)}` : undefined}
       />
       <div className="flex flex-wrap gap-1.5">
         {presets.map((preset) => (
@@ -1460,7 +1206,7 @@ function CashTenderInput({
           </button>
         ))}
       </div>
-      {changeDue > 0 && (
+      {changeDue > 0 && !isOverMax && (
         <div className="flex items-baseline justify-between rounded-lg bg-success-50 border border-success-200 px-3 py-2">
           <span className="text-body-sm text-success-800">Kembalian</span>
           <span className="text-title font-bold text-success-700 tabular-nums">{formatCurrency(changeDue)}</span>
@@ -1482,6 +1228,7 @@ function PaymentReview({
   methodLabel,
   sliceAmount,
   sisaAfter,
+  alreadyPaid,
   cashReceived,
   changeDue,
 }: {
@@ -1496,6 +1243,8 @@ function PaymentReview({
   methodLabel: string
   sliceAmount: number
   sisaAfter: number
+  /// Total yang SUDAH dibayar dari cicilan sebelumnya. 0 = belum ada.
+  alreadyPaid: number
   cashReceived: number | null
   changeDue: number
 }) {
@@ -1538,6 +1287,9 @@ function PaymentReview({
           )}
           {mode === 'split' && (
             <>
+              {alreadyPaid > 0 && (
+                <Row label="Sudah dibayar sebelumnya" value={formatCurrency(alreadyPaid)} muted />
+              )}
               <Row label="Dibayar sekarang" value={formatCurrency(sliceAmount)} bold />
               <Row label={sisaAfter > 0 ? 'Sisa setelah ini' : 'Status'} value={sisaAfter > 0 ? formatCurrency(sisaAfter) : 'Lunas'} muted />
             </>
@@ -1555,16 +1307,22 @@ function PaymentBreakdown({
   tax,
   total,
   taxRatePercent,
+  alreadyPaid,
 }: {
   subtotal: number
   discount: number
   base: number
   tax: number
   total: number
-  /** REV 2.6: 0 = PB1 nonaktif (baris pajak + "setelah diskon" disembunyikan). */
+  /** 0 = pajak PB1 nonaktif (baris pajak + "setelah diskon" disembunyikan). */
   taxRatePercent: number
+  /** Total yang SUDAH dibayar dari cicilan sebelumnya. Kalau > 0, tampilkan baris
+   *  "Sudah dibayar" + "Sisa Bayar" supaya angka akhir = yang benar-benar masih ditagih. */
+  alreadyPaid: number
 }) {
   const taxActive = taxRatePercent > 0
+  const hasPaid = alreadyPaid > 0
+  const remaining = Math.max(0, total - alreadyPaid)
   return (
     <div className="bg-primary-50/50 border border-primary-100 rounded-xl p-3.5 space-y-1.5 tabular-nums">
       <Row label="Subtotal" value={formatCurrency(subtotal)} muted />
@@ -1577,9 +1335,21 @@ function PaymentBreakdown({
           <Row label={`PB1 ${taxRatePercent}%`} value={formatCurrency(tax)} muted />
         </>
       )}
-      <div className="pt-2 mt-1 border-t border-primary-200">
-        <Row label="Total Bayar" value={formatCurrency(total)} bold />
-      </div>
+      {hasPaid ? (
+        <>
+          <div className="pt-2 mt-1 border-t border-primary-200">
+            <Row label="Total Tagihan" value={formatCurrency(total)} muted />
+          </div>
+          <Row label="Sudah dibayar" value={`− ${formatCurrency(alreadyPaid)}`} muted />
+          <div className="pt-2 mt-1 border-t border-primary-200">
+            <Row label="Sisa Bayar" value={formatCurrency(remaining)} bold />
+          </div>
+        </>
+      ) : (
+        <div className="pt-2 mt-1 border-t border-primary-200">
+          <Row label="Total Bayar" value={formatCurrency(total)} bold />
+        </div>
+      )}
     </div>
   )
 }

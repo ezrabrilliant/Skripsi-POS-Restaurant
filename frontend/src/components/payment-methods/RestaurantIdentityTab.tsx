@@ -1,4 +1,4 @@
-// RestaurantIdentityTab - REV 2.12 owner-only identitas restoran.
+// Tab Identitas Toko — khusus pemilik. Nama, alamat, jam buka, telepon, logo.
 // Dipakai di header struk (WS-C) + branding login/header. Konsisten dengan
 // TaxSettingsTab/ShiftWindowTab (card + input + tombol Simpan).
 // Logo di-upload via settingsService.uploadLogo (sharp -> WebP, folder /branding).

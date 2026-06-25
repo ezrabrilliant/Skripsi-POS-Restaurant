@@ -1,6 +1,6 @@
-// REV 2.3.1: cached-name preference. `lastUserName` persist terpisah dari sesi
-// auth aktif (token/user), sehingga setelah logout namanya tetap diingat untuk
-// quick PIN-only login berikutnya. "Ganti Pengguna" di LoginPage clear field ini.
+// Menyimpan nama pengguna terakhir (`lastUserName`) terpisah dari sesi login, supaya
+// setelah logout namanya tetap diingat untuk login cepat (cukup PIN) berikutnya.
+// "Ganti Pengguna" di halaman Login menghapusnya.
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'

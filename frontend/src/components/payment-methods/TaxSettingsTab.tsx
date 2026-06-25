@@ -1,8 +1,6 @@
-// TaxSettingsTab - REV 2.6 owner-only kontrol PB1 (pajak).
-// Toggle taxEnabled + input taxRate (persen). Default OFF karena resto Ayam Bakar
-// Banjar Monosuko tidak charge PB1 ke customer (harga menu = final).
-// Saat ON, PB1 dihitung di backend addPayment: tax = (subtotal - diskon) * rate%.
-// Pola toggle inline + tokens konsisten dengan BanksTab.
+// Tab Pajak (PB1) — khusus pemilik. Nyalakan/matikan pajak + isi persennya.
+// Bawaannya MATI (harga menu sudah final). Saat dinyalakan, pajak dihitung server
+// ketika membayar: pajak = (subtotal − diskon) × persen.
 
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -24,7 +22,7 @@ export default function TaxSettingsTab() {
   // Local draft state - di-sync dari server saat load, lalu user edit sebelum Simpan.
   const [enabled, setEnabled] = useState(false)
   const [rate, setRate] = useState('10')
-  // REV 2.12: true = PB1 ditambahkan ke tagihan pelanggan; false = ditanggung resto.
+  // true = PB1 ditambahkan ke tagihan pelanggan; false = ditanggung toko.
   const [charged, setCharged] = useState(false)
 
   useEffect(() => {
@@ -130,7 +128,7 @@ export default function TaxSettingsTab() {
           )}
         </div>
 
-        {/* REV 2.12: 2-sumbu - siapa yang menanggung PB1. Hanya relevan kalau aktif. */}
+        {/* Siapa yang menanggung PB1. Hanya relevan kalau pajak aktif. */}
         <div className={cn('flex items-start gap-3 border-t border-neutral-100 pt-3', !enabled && 'opacity-50')}>
           <div className="min-w-0 flex-1">
             <p className="font-medium text-neutral-900">Bebankan PB1 ke pelanggan?</p>

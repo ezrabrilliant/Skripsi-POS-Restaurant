@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, Moon, ArrowRight } from 'lucide-react'
 import { settingsService } from '@/services/settingsService'
-import { shiftService } from '@/services/shiftService'
+import { useShift } from '@/hooks/useShift'
 import { isAfterChangeover } from '@/lib/shiftWindow'
 import { Button } from '@/design-system/primitives'
 
@@ -17,16 +17,13 @@ const AUTO_HIDE_MS = 8000
 export default function ShiftChangeReminder() {
   const navigate = useNavigate()
   const settingsQ = useQuery({ queryKey: ['settings'], queryFn: settingsService.get })
-  const shiftsQ = useQuery({
-    queryKey: ['shifts', 'active'],
-    queryFn: () => shiftService.getActiveShifts(),
-    refetchInterval: 25_000,
-  })
+  // Info shift dari connector tunggal (useShift) - tidak query getActiveShifts sendiri.
+  const { activeShifts } = useShift()
   const [dismissedFor, setDismissedFor] = useState<number | null>(null)
   const [paused, setPaused] = useState(false)
 
   const settings = settingsQ.data
-  const pagiShift = (shiftsQ.data ?? []).find((s) => s.type === 'pagi')
+  const pagiShift = activeShifts.find((shift) => shift.type === 'pagi')
   const shiftId = pagiShift?.id ?? null
   const visible = !!settings && !!pagiShift && isAfterChangeover(settings) && dismissedFor !== shiftId
 

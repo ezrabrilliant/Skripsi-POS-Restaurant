@@ -1,7 +1,6 @@
-// CashierTodayCards REV 2.13 - 2 kartu ringan kasir untuk shift berjalan:
-//   - Menu Terlaris Hari Ini (top 5 by qty; TANPA cost/laba - owner-only)
-//   - Statistik Order Hari Ini (item terjual, rata-rata/transaksi, dine-in vs takeaway)
-// Data dari dashboard.today (sudah di-extend backend REV 2.13).
+// Dua kartu ringkas untuk kasir selama shift berjalan:
+//   - Menu Terlaris Hari Ini (5 teratas; tanpa angka modal/laba — itu khusus pemilik).
+//   - Statistik Pesanan Hari Ini (item terjual, rata-rata per transaksi, makan di tempat vs bungkus).
 import { TrendingUp, ShoppingBag, Utensils, Package2 } from 'lucide-react'
 import type { CashierDashboard } from '@/services/dashboardService'
 import { formatCurrency } from '@/lib/utils'

@@ -1,5 +1,5 @@
-// REV 2.8.1: filter tipe stok menu - checkbox-chip multi-select. Dipakai di tab
-// Stok Porsi (PortionStockTab) dan halaman Kelola Menu (MenuPage) agar konsisten.
+// Penyaring jenis stok berupa chip centang (boleh pilih lebih dari satu). Dipakai di
+// tab Stok Porsi dan halaman Menu supaya seragam.
 
 import { Check } from 'lucide-react'
 import { cn } from '@/lib/utils'

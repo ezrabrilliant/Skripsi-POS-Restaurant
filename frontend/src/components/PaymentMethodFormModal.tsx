@@ -1,4 +1,4 @@
-// PaymentMethodFormModal - REV 2.6 create / edit metode pembayaran.
+// Jendela tambah / ubah metode pembayaran.
 //
 // Field:
 //   - code         (text, immutable setelah create - read-only saat edit)
@@ -112,7 +112,7 @@ export function PaymentMethodFormModal({ existing, allBanks, onClose, onSuccess 
         const toAdd = [...newIds].filter((id) => !oldIds.has(id))
         const toRemove = [...oldIds].filter((id) => !newIds.has(id))
 
-        // URUTAN PENTING (REV 2.6 fix): assign DULU → update → unassign TERAKHIR.
+        // URUTAN PENTING: pasang bank DULU → simpan → lepas bank TERAKHIR.
         // Backend `updatePaymentMethod` menolak requiresBank=true kalau bank count
         // di DB masih 0. Kalau PATCH duluan (sebelum assign), QRIS yang awalnya
         // 0 bank langsung ditolak walau user sudah pilih bank di form. Assign

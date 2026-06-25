@@ -34,6 +34,9 @@ export default defineConfig({
       workbox: {
         // PWA Level A: precache app shell + foto menu (.webp) di build time.
         // Data API tetap ke jaringan - hanya aset statis yang offline-ready.
+        // Bundle JS utama sudah > 2 MiB (batas precache default workbox). Naikkan
+        // ke 3 MiB supaya file besar tetap ikut di-precache (app shell offline-ready).
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,ico,woff,woff2}'],
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [/^\/api/],

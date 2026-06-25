@@ -1,13 +1,11 @@
 /**
  * MenuTargetCombobox - thin wrapper Combobox untuk memilih menu stock target.
  *
- * 2 mode pemakaian:
- * - **Default (legacy, PaketBuilder name-JSON)**: tanpa prop `options`. Komponen
- *   fetch sendiri list menu stockType='portion' aktif dan value = NAMA menu
- *   (string). Konsisten dengan resolusi `findFirst({ name })` lama.
- * - **Controlled (REV 2.10 FK)**: parent mengirim `options` eksplisit (mis.
- *   value = id menu sebagai string, termasuk SKU tersembunyi). Komponen tidak
- *   fetch sendiri - tinggal render options yang dikasih.
+ * 2 cara pakai:
+ * - **Default**: tanpa prop `options`. Komponen mengambil sendiri daftar menu
+ *   ber-stok porsi, dan nilainya = NAMA menu.
+ * - **Dikendalikan**: induk mengirim `options` sendiri (nilainya = id menu). Komponen
+ *   tinggal menampilkan pilihan yang diberi, tidak mengambil sendiri.
  */
 
 import { useMemo } from 'react'
@@ -27,8 +25,8 @@ interface MenuTargetComboboxProps {
    * Hanya berlaku di mode default (self-fetch). */
   excludeNames?: string[]
   containerClassName?: string
-  /** REV 2.10: kalau diisi, komponen pakai options ini apa adanya (tidak
-   * self-fetch). Value yang disimpan mengikuti option.value (mis. id menu). */
+  /** Kalau diisi, komponen memakai pilihan ini apa adanya (tidak mengambil sendiri).
+   * Nilai yang disimpan mengikuti option.value (mis. id menu). */
   options?: ComboboxOption[]
 }
 

@@ -1,6 +1,6 @@
 /**
- * MenuFormModal REV 2.10 - form Tambah/Edit Menu untuk owner dengan
- * **progressive disclosure**: owner tidak memilih "jenis menu" di awal.
+ * Form Tambah/Edit Menu untuk pemilik. Pilihan ditampilkan bertahap: pemilik tidak
+ * perlu memilih "jenis menu" di awal.
  *
  * Alur:
  * 1. Selalu tampil: basics (foto, nama, kategori, harga).
@@ -62,7 +62,7 @@ interface FormState {
   name: string
   category: string
   price: number
-  /** REV 2.11: harga modal / COGS per porsi (hanya untuk menu simple/leaf). */
+  /** Harga modal (HPP) per porsi — hanya untuk menu simple. */
   cost: number
   imageUrl: string | null
   isActive: boolean
@@ -268,7 +268,7 @@ function buildPayload(
     name: state.name.trim(),
     category: state.category.trim(),
     price: state.price,
-    // REV 2.11: modal/COGS hidup di leaf/simple; parent variant/paket biarkan 0.
+    // Harga modal hanya untuk menu simple; menu varian/paket induk biarkan 0.
     cost: state.cost,
     imageUrl: state.imageUrl,
     kind,
@@ -342,6 +342,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
     setState((previousState) => ({ ...previousState, [key]: value }))
   }
 
+  // [upsertMenu] INSERT/UPDATE menus + rekonsiliasi varian/opsi/paket (menu_variants, menu_options, paket_components, ...).  detail: docs/penjelasan-kode/QUERY-DATABASE.md
   const mutation = useMutation({
     mutationFn: () => menuService.upsert(buildPayload(state, menuNameById), existing?.id),
     onSuccess: () => {
@@ -455,8 +456,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
           />
         </div>
 
-        {/* REV 2.11: Harga modal / COGS - hanya untuk menu simple (leaf/simple
-            carry cost; variant/paket parent biarkan 0, modal hidup di leaf). */}
+        {/* Harga modal — hanya untuk menu simple. Menu varian/paket induk biarkan 0. */}
         {state.mode === 'simple' && (
           <div>
             <Input
@@ -475,9 +475,7 @@ export function MenuFormModal({ existing, onClose, onSuccess, createSku = false 
           </div>
         )}
 
-        {/* REV 2.12: toggle lacak stok untuk menu simple (portion <-> nonStock).
-            linked tidak diekspos di sini (itu ranah SKU varian). Backend upsert
-            sudah sinkron PortionStock saat beralih ke portion. */}
+        {/* Sakelar "lacak stok" untuk menu simple (dilacak ↔ tidak dilacak). */}
         {state.mode === 'simple' && (
           <div className="pt-1">
             <Checkbox

@@ -1,7 +1,6 @@
-// REV 2.8: drawer riwayat pergerakan stok per item (tap baris). Memanfaatkan
-// endpoint detail (recentMovements) yang kini membawa qtyBefore/qtyAfter, userName,
-// dan FK sumber. Shape movement sudah dinormalisasi oleh tab (reasonLabel +
-// sourceLabel sudah jadi) supaya Sheet ini generic.
+// Panel geser berisi riwayat keluar-masuk stok satu item (muncul saat baris diketuk).
+// Tiap baris riwayat sudah disiapkan (label alasan + sumber) oleh pemanggilnya, jadi
+// panel ini cukup menampilkannya.
 
 import { ArrowRight } from 'lucide-react'
 import { Badge, EmptyState, Sheet, Skeleton } from '@/design-system/primitives'

@@ -1,6 +1,5 @@
-// REV 2.8: header kolom DataTable yang bisa diklik untuk sort. DataTable tidak
-// punya sort bawaan - data di-sort di luar (useStockListControls), komponen ini
-// hanya UI header + indikator arah + aria-sort.
+// Judul kolom tabel yang bisa diklik untuk mengurutkan. Pengurutan datanya dilakukan
+// di luar (useStockListControls); komponen ini hanya menampilkan judul + panah arah.
 
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
 import { cn } from '@/lib/utils'

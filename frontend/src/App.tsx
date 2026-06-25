@@ -36,7 +36,7 @@ function RoleRoute({ allow, children }: { allow: UserRole[]; children: React.Rea
   return <>{children}</>
 }
 
-// REV 2.3: 3 dashboard berbeda per role. Render branch berdasarkan user.role.
+// Tiga beranda berbeda menurut peran. Pilih yang sesuai dari user.role.
 function Dashboard() {
   const { user } = useAuthStore()
   if (!user) return <Navigate to="/login" replace />
@@ -79,7 +79,7 @@ function App() {
           <Route path="history" element={<RoleRoute allow={['owner', 'cashier']}><HistoryPage /></RoleRoute>} />
           <Route path="settlement" element={<RoleRoute allow={['owner', 'cashier']}><SettlementPage /></RoleRoute>} />
 
-          {/* Stok - semua role per matrix REV 2.3 */}
+          {/* Stok — bisa diakses semua peran */}
           <Route path="stock" element={<RoleRoute allow={['owner', 'cashier', 'waiter']}><StockPage /></RoleRoute>} />
 
           {/* Owner-only */}

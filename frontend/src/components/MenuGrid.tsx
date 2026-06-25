@@ -1,8 +1,18 @@
-// REV 2.3 MenuGrid - display menu cards grouped per category dengan filter pencarian.
-// onClick delegate ke parent (POSPage): variant/paket → buka VariantPickerModal;
-// simple → langsung addItem.
-// REV 2.10: hanya render menu posVisible !== false (SKU stok granular hidden);
-// badge kind variant/paket; routing per kind di POSPage.
+// MenuGrid — daftar kartu menu di halaman Kasir.
+//
+// Tugasnya hanya MENAMPILKAN: kotak pencarian, tab kategori, lalu kartu-kartu menu.
+// Saat sebuah kartu diklik, halaman (PosPage) yang menentukan aksinya (menu varian/
+// paket membuka jendela pilihan; menu biasa langsung masuk keranjang). MenuGrid
+// sendiri tidak menyimpan apa pun ke server.
+//
+// Catatan: menu yang disembunyikan dari kasir tidak ikut ditampilkan.
+
+
+// Ringkas: PosPage pakai usePosData → 2 guard shift → render MenuGrid. 
+// MenuGrid ambil dua query: pos.menus (nama/harga/kind) + useStock (sisa stok, real-time ikut cart). 
+// Tiap kartu dapat badge kind + badge stok, lalu disable kalau isMenuSoldOut. 
+// Klik → handleMenuClick: 2 guard → kalau varian/paket buka modal (dirender PosPage), 
+// kalau menu biasa langsung addItem. Konfirmasi modal → handlePickerConfirm → masuk cart.
 
 import { useMemo, useState } from 'react'
 import { Search, UtensilsCrossed } from 'lucide-react'
@@ -18,7 +28,9 @@ interface Props {
   loading?: boolean
 }
 
-// `remaining` = stok tersisa setelah dikurangi yang sudah di cart (untuk portion menu).
+// Tentukan badge stok di pojok kartu (hanya untuk menu yang dihitung per porsi).
+// `remaining` = sisa stok setelah dikurangi yang sudah masuk keranjang.
+//   habis -> merah "Habis"; menipis -> kuning "Sisa N"; aman -> hijau "N".
 function stockBadge(
   menu: Menu,
   remaining: number,
@@ -26,14 +38,23 @@ function stockBadge(
   if (menu.stockType !== 'portion') {
     return null
   }
-  const min = menu.portionStock?.minStock ?? 0
+  const minStock = menu.portionStock?.minStock ?? 0
   if (remaining <= 0) {
-    return { text: 'Habis', tone: 'danger' }
+    return {
+      text: 'Habis',
+      tone: 'danger',
+    }
   }
-  if (remaining <= min) {
-    return { text: `Sisa ${remaining}`, tone: 'warning' }
+  if (remaining < minStock) {
+    return {
+      text: `Sisa ${remaining}`,
+      tone: 'warning',
+    }
   }
-  return { text: `${remaining}`, tone: 'success' }
+  return {
+    text: `${remaining}`,
+    tone: 'success',
+  }
 }
 
 export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
@@ -41,13 +62,12 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
   const search = useDebounce(searchRaw, 180)
   const [activeCategory, setActiveCategory] = useState<string | 'all'>('all')
 
-  // Akses stok terpusat: sisa & status habis yang sudah memperhitungkan isi cart.
+  // Penghubung stok: sisa & status habis yang sudah memperhitungkan isi keranjang.
   const stock = useStock()
 
   const categories = useMemo(() => {
-    // Sort kategori by total salesCount per kategori (desc) supaya kategori
-    // terlaris muncul kiri. Tiebreak alfabet. Kalau backend belum kirim
-    // salesCount (mis. cache lama), fallback ke alfabet murni.
+    // Urutkan kategori: yang paling laris muncul paling kiri. Kalau sama larisnya
+    // (atau data penjualan belum ada), urut berdasarkan abjad.
     const totals = new Map<string, number>()
     for (const menu of menus) {
       totals.set(menu.category, (totals.get(menu.category) ?? 0) + (menu.salesCount ?? 0))
@@ -61,9 +81,9 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
     })
   }, [menus])
 
-  // Daftar menu yang tampil: filter (aktif + posVisible + kategori + pencarian),
-  // lalu urutkan. Dihitung tiap render - daftar kecil, dan status "habis" harus
-  // selalu ikut isi cart terkini (lewat useStock).
+  // Daftar menu yang ditampilkan: disaring dulu (aktif + tidak disembunyikan + sesuai
+  // kategori + cocok pencarian), lalu diurutkan. Dihitung tiap render karena status
+  // "habis" harus selalu mengikuti isi keranjang terkini.
   let visibleMenus = menus.filter((menu) => menu.isActive && menu.posVisible !== false)
   if (activeCategory !== 'all') {
     visibleMenus = visibleMenus.filter((menu) => menu.category === activeCategory)
@@ -72,37 +92,42 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
     const query = search.toLowerCase()
     visibleMenus = visibleMenus.filter((menu) => menu.name.toLowerCase().includes(query))
   }
-  // Urutan: menu habis didorong ke bawah, lalu terlaris (salesCount) di atas,
-  // alfabet sebagai tiebreaker. salesCount dikirim backend via includePopularity.
+  // Urutan kartu: menu habis didorong ke bawah, lalu yang paling laris di atas,
+  // dan abjad kalau seri.
   const filtered = [...visibleMenus].sort((menuA, menuB) => {
     const menuAOutOfStock = stock.isMenuSoldOut(menuA)
     const menuBOutOfStock = stock.isMenuSoldOut(menuB)
-    // Level 1: status stok. Yang habis (true) didorong ke bawah.
+    // 1) Yang habis didorong ke bawah.
     if (menuAOutOfStock !== menuBOutOfStock) {
       return menuAOutOfStock ? 1 : -1
     }
     const menuASales = menuA.salesCount ?? 0
     const menuBSales = menuB.salesCount ?? 0
-    // Level 2: kalau status stok sama, bandingkan penjualan. Terlaris di atas.
+    // 2) Kalau sama-sama ada (atau sama-sama habis), yang lebih laris di atas.
     if (menuASales !== menuBSales) {
       return menuBSales - menuASales
     }
-    // Level 3: kalau penjualan sama, urut alfabet.
+    // 3) Kalau penjualannya sama, urut abjad.
     return menuA.name.localeCompare(menuB.name)
   })
 
   const categoryItems = useMemo(
     () => [
-      { value: 'all', label: 'Semua' },
-      ...categories.map((category) => ({ value: category, label: category })),
+      {
+        value: 'all',
+        label: 'Semua',
+      },
+      ...categories.map((category) => ({
+        value: category,
+        label: category,
+      })),
     ],
-    [categories]
+    [categories],
   )
 
   return (
-    // REV 2.4 fix mobile cut-off: flex-1 + min-h-0 supaya MenuGrid TIDAK overflow
-    // parent flex-col (h-full sebelumnya = 100% parent → overflow di-luar header
-    // dan bottom nav). flex-1 = fill remaining space setelah sibling header.
+    // flex-1 + min-h-0: supaya area menu mengisi sisa ruang dan bisa di-scroll sendiri
+    // tanpa terpotong di layar HP.
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Sticky filter bar */}
       <div className="sticky top-0 bg-neutral-100/95 backdrop-blur z-sticky px-3 py-2.5 space-y-2 border-b border-neutral-200/60">
@@ -141,11 +166,12 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
         ) : (
           <div className="grid grid-cols-2 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
             {filtered.map((menu) => {
-              // Sisa stok (sudah dikurangi isi cart) untuk badge; status habis untuk disable kartu.
+              // Sisa stok (sudah dikurangi isi keranjang) untuk badge; status habis untuk mematikan kartu.
               const remaining = stock.remainingForMenu(menu.id)
+              // kalau abis, card di disable
               const isOutOfStock = stock.isMenuSoldOut(menu)
               const badge = stockBadge(menu, remaining ?? 0)
-              // REV 2.10: badge kind dari menu.kind (data-driven), bukan subOptions JSON.
+              // Badge jenis menu: "Paket" / "Varian" / tidak ada.
               const kindBadge =
                 menu.kind === 'paket'
                   ? 'Paket'
@@ -155,7 +181,9 @@ export default function MenuGrid({ menus, onMenuClick, loading }: Props) {
               return (
                 <button
                   key={menu.id}
+                  // 
                   onClick={() => onMenuClick(menu)}
+                  // button di disable if out of stock
                   disabled={isOutOfStock}
                   className={cn(
                     'group bg-white rounded-xl p-3 text-left border border-neutral-200/60',

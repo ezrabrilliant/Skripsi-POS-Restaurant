@@ -1,9 +1,9 @@
 /**
- * VariantBuilder REV 2.10 - form visual untuk menu kind=variant.
+ * Form visual untuk menu bervarian.
  *
- * Owner mendefinisikan **grup opsi** (mis. "Bagian Ayam", "Cara Masak", "Suhu")
- * lalu sistem otomatis menghitung **cartesian product** dari grup yang
- * `affectsVariant=true` jadi grid varian sellable (harga eksak + stock target).
+ * Pemilik membuat **grup opsi** (mis. "Bagian Ayam", "Cara Masak", "Suhu"), lalu
+ * sistem otomatis membuat semua kombinasinya jadi daftar varian yang bisa dijual
+ * (masing-masing punya harga sendiri + stok target).
  *
  * - Grup `affectsVariant=true` ("ubah harga/stok") membentuk axis varian.
  * - Grup `affectsVariant=false` ("bebas") = free-preference (mis. Suhu) yang
@@ -54,8 +54,7 @@ export interface VariantGroupState {
 export interface VariantOverride {
   price: number
   stockTargetMenuId: number | null
-  /** REV 2.11: sumber modal untuk varian nonStock (stockTargetMenuId === null).
-   * Survive regenerate grid lewat override keyed by signature. */
+  /** Sumber modal untuk varian yang tidak punya stok sendiri. */
   costSourceMenuId: number | null
   isActive: boolean
 }
@@ -116,7 +115,7 @@ export interface ComputedVariantRow {
   label: string
   price: number
   stockTargetMenuId: number | null
-  /** REV 2.11: sumber modal untuk varian nonStock. */
+  /** Sumber modal untuk varian yang tidak punya stok sendiri. */
   costSourceMenuId: number | null
   isActive: boolean
 }

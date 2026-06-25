@@ -1,6 +1,21 @@
-// Tipe data frontend - REV 2.3 aligned dengan backend Express + Prisma.
-// Backend mengirim camelCase + id integer + Decimal sebagai number (di-convert
-// di service mapper). Tipe di sini reflect response shape Phase 1-9 backend.
+// ============================================================
+// types — "kamus" semua bentuk data di aplikasi
+// ============================================================
+//
+// Daftar bentuk data yang dipakai bersama seluruh frontend: User, Menu, Pesanan,
+// Keranjang, Shift, Setoran, Stok, dll. Tiap "interface" hanya mendaftar field apa
+// saja yang dimiliki sebuah objek beserta tipenya — supaya editor bisa mengingatkan
+// kalau ada salah ketik, dan kita tahu data apa yang datang dari server.
+//
+// Tidak ada logika di sini, murni daftar. Server mengirim data dengan nama field
+// yang sama persis seperti di sini.
+//
+// Beberapa istilah yang sering muncul:
+//   - "varian"     = pilihan di dalam satu menu (mis. Ayam Dada / Paha).
+//   - "paket"      = menu gabungan: ada item tetap + slot pilihan.
+//   - "stok target"= stok (bahan) mana yang dikurangi saat sebuah item terjual.
+//   - "shift"      = sesi kerja kasir (buka kas sampai tutup kas).
+//   - "PB1"        = pajak restoran.
 
 // ============================================================
 // User
@@ -30,12 +45,11 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export type StockType = 'portion' | 'linked' | 'nonStock'
 
 /**
- * REV 2.6: paket subOptions = fixed items + choice slots (drop konsep matrix lama).
- *
- * - fixedItems: nama menu yang SELALU termasuk dalam paket.
- *   Portion/linked targets di-decrement otomatis; nonStock cuma jadi catatan.
- * - choices: slot pilihan customer (mis. "Pilih Ayam", "Pilih Minuman").
- *   Tiap opsi punya label (display) + stockTarget (menu yang di-decrement, null=info only).
+ * Cara LAMA menyimpan isi paket (masih dipakai sebagian halaman). Isinya:
+ * - fixedItems: menu yang SELALU ada di paket. Stoknya otomatis dikurangi; yang
+ *   tidak dilacak stoknya cuma jadi catatan.
+ * - choices: slot pilihan untuk pelanggan (mis. "Pilih Ayam", "Pilih Minuman").
+ *   Tiap opsi punya teks tampilan + stok mana yang dikurangi (null = cuma info).
  */
 export type LinkedSubOptions = { stockTarget: string }
 
@@ -59,31 +73,26 @@ export type PaketSubOptions = {
 export type SubOptions = LinkedSubOptions | PaketSubOptions | null
 
 // ============================================================
-// REV 2.10 - Menu Variants + Option Groups + Paket Components
+// Katalog menu: Varian, Grup Opsi, dan Komponen Paket
 // ============================================================
-// Data-driven catalog layer yang menggantikan SubOptions JSON. Mirror dari
-// backend menus.service.ts (MenuOptionGroupDetail / MenuVariantDetail /
-// PaketComponentDetail) + menus.schema.ts (menuUpsertSchema) EXACT (field
-// names + number vs string + nullability). Legacy SubOptions di atas
-// dipertahankan untuk MenuPage/HistoryPage yang belum di-refactor.
+// Cara BARU menyimpan menu bervarian & paket (menggantikan cara lama di atas).
+// Bentuknya sama persis dengan yang dikirim server. Cara lama di atas masih
+// dipertahankan untuk halaman yang belum dipindah.
 
-/** REV 2.10: jenis menu - simple (1 harga, tanpa varian), variant (banyak
- * MenuVariant per kombinasi opsi), atau paket (kombinasi komponen tetap +
- * slot pilihan). Mirror dari Prisma enum MenuKind. */
+/** Jenis menu: 'simple' (satu harga, tanpa varian), 'variant' (punya beberapa varian
+ * dengan harga masing-masing), atau 'paket' (gabungan item tetap + slot pilihan). */
 export type MenuKind = 'simple' | 'variant' | 'paket'
 
-/** REV 2.10: 1 opsi di dalam OptionGroup (mis. "Paha", "Dada" untuk grup
- * "Bagian Ayam"). Mirror MenuOptionDetail. */
+/** Satu opsi di dalam sebuah grup (mis. "Paha"/"Dada" untuk grup "Bagian Ayam"). */
 export interface Option {
   id: number
   label: string
   displayOrder: number
 }
 
-/** REV 2.10: grup opsi pada menu. affectsVariant=true → opsi grup ini
- * membentuk MenuVariant (axis varian + harga eksak). affectsVariant=false →
- * free-preference (mis. Suhu dingin/panas) yang tidak pengaruh stok/harga.
- * Mirror MenuOptionGroupDetail. */
+/** Grup opsi pada menu. affectsVariant=true → opsi di grup ini ikut menentukan varian
+ * & harga (mis. "Bagian Ayam"). affectsVariant=false → cuma catatan, tidak mengubah
+ * harga/stok (mis. suhu "dingin/panas"). */
 export interface OptionGroup {
   id: number
   name: string
@@ -92,28 +101,24 @@ export interface OptionGroup {
   options: Option[]
 }
 
-/** REV 2.10: varian sellable dari menu kind=variant - harga eksak per
- * kombinasi opsi. stockTargetMenuId = menu (biasanya SKU stok tersembunyi)
- * yang di-decrement saat varian terjual; null = tidak track stok.
- * optionIds = id MenuOption penyusun (dari grup affectsVariant=true).
- * Mirror MenuVariantDetail. */
+/** Satu varian yang bisa dijual dari menu bervarian, dengan harga sendiri.
+ * stockTargetMenuId = stok mana yang dikurangi saat varian ini terjual (null = tidak
+ * dilacak). optionIds = opsi-opsi penyusun varian ini. */
 export interface MenuVariant {
   id: number
   label: string
   price: number
   stockTargetMenuId: number | null
-  /** REV 2.11: menu (SKU tersembunyi) sumber modal/COGS untuk varian nonStock
-   * (stockTargetMenuId === null). Bila null, backend fallback ke stockTargetMenuId. */
+  /** Sumber harga modal untuk varian yang tidak punya stok sendiri. Kalau kosong,
+   *  server memakai stockTargetMenuId. */
   costSourceMenuId: number | null
   isActive: boolean
   displayOrder: number
   optionIds: number[]
 }
 
-/** REV 2.10: 1 opsi pilihan pada slot paket kind=choice. upcharge = tambahan
- * harga kalau opsi ini dipilih. Mirror PaketChoiceOptionDetail. Nama pakai
- * suffix Detail untuk hindari collision dengan legacy PaketChoiceOption
- * (SubOptions JSON-based) yang masih dipakai PaketBuilder. */
+/** Satu opsi pada slot pilihan paket. upcharge = tambahan harga kalau opsi ini dipilih
+ * (mis. ganti ke minuman jumbo +Rp3.000). */
 export interface PaketChoiceOptionDetail {
   id: number
   label: string
@@ -122,9 +127,8 @@ export interface PaketChoiceOptionDetail {
   upcharge: number
 }
 
-/** REV 2.10: komponen paket - 'fixed' (item tetap, selalu termasuk) atau
- * 'choice' (slot pilihan customer dengan choiceOptions). target* = menu/varian
- * yang di-decrement (untuk fixed). Mirror PaketComponentDetail. */
+/** Satu komponen paket: 'fixed' (item tetap, selalu termasuk) atau 'choice' (slot yang
+ * dipilih pelanggan). targetMenuId/targetVariantId = stok yang dikurangi (untuk fixed). */
 export interface PaketComponent {
   id: number
   kind: 'fixed' | 'choice'
@@ -136,9 +140,8 @@ export interface PaketComponent {
   choiceOptions: PaketChoiceOptionDetail[]
 }
 
-/** REV 2.10: baris selection yang dipersist per TransactionItem - slot paket
- * (isPreference=false) + free-preference (isPreference=true, mis. Suhu).
- * Mirror TransactionItemSelection view (ResolvedItem.selections di backend). */
+/** Pilihan yang tercatat pada satu item pesanan: isian slot paket (isPreference=false)
+ * atau preferensi bebas seperti suhu (isPreference=true). */
 export interface TransactionItemSelection {
   groupOrSlotLabel: string
   chosenLabel: string
@@ -161,10 +164,10 @@ export interface Menu {
   category: string
   price: number
   stockType: StockType
-  /** REV 2.10: jenis menu (simple/variant/paket). */
+  /** Jenis menu (simple/variant/paket). */
   kind: MenuKind
-  /** REV 2.10: tampil di grid POS? SKU stok granular (mis. "Paha Ayam Bakar")
-   * di-set false supaya tersembunyi dari grid kasir tapi tetap jadi stock target. */
+  /** Tampil di layar Kasir? Stok bahan (mis. "Paha Ayam Bakar") disetel false supaya
+   * tersembunyi dari kasir, tapi tetap bisa jadi target stok. */
   posVisible: boolean
   minStock: number | null
   imageUrl: string | null
@@ -173,34 +176,30 @@ export interface Menu {
   createdAt: string
   updatedAt: string
   portionStock: MenuPortionStockView | null
-  // Hanya ada saat list dipanggil dengan includePopularity=true (POS).
+  // Hanya terisi kalau daftar menu diminta lengkap dengan info laris (di POS).
   salesCount?: number
-  /** REV 2.10: catalog layer - selalu ada di list (backend pakai menuDetailInclude)
-   * + detail. Empty array kalau menu simple tanpa option/variant/paket. */
+  /** Isi katalog (grup opsi / varian / komponen paket). Kosong untuk menu simple. */
   optionGroups?: OptionGroup[]
   variants?: MenuVariant[]
   paketComponents?: PaketComponent[]
-  /** REV 2.11: harga modal / COGS per porsi (leaf/simple). Hanya dikirim untuk
-   * request owner-authenticated (soft-auth); POS/public TIDAK menerima field ini.
-   * null pada parent variant/paket (modal hidup di leaf). */
+  /** Harga modal (HPP) per porsi. Hanya dikirim untuk pemilik; kasir/publik tidak
+   * menerima field ini. Kosong untuk menu varian/paket induk. */
   cost?: number | null
 }
 
 // ============================================================
-// REV 2.10 - Menu Upsert payload (form create/update)
+// Data form simpan menu (buat / ubah)
 // ============================================================
-// Mirror MenuUpsertInput (menus.schema.ts menuUpsertSchema). Controller pakai
-// satu endpoint upsert: POST /menus (create) + PUT /menus/:id (update) keduanya
-// parse menuUpsertSchema penuh (replace-children strategy di service). Dipakai
-// MenuPage form di phase berikutnya.
+// Bentuk data yang dikirim form halaman Menu saat menyimpan menu — sekalian dengan
+// varian & paketnya. Server memakai satu bentuk yang sama untuk buat maupun ubah.
 
-/** REV 2.10: opsi dalam OptionGroup payload (optionSchema). */
+/** Satu opsi saat menyimpan grup opsi. */
 export interface OptionUpsertPayload {
   label: string
   displayOrder: number
 }
 
-/** REV 2.10: grup opsi payload (optionGroupSchema). */
+/** Satu grup opsi saat menyimpan menu. */
 export interface OptionGroupUpsertPayload {
   name: string
   affectsVariant: boolean
@@ -208,20 +207,20 @@ export interface OptionGroupUpsertPayload {
   options: OptionUpsertPayload[]
 }
 
-/** REV 2.10: varian payload (variantSchema). optionLabels = map
- * { groupName -> optionLabel } HANYA untuk grup affectsVariant=true. */
+/** Satu varian saat menyimpan menu. optionLabels = pasangan { nama grup → opsi terpilih },
+ * hanya untuk grup yang menentukan varian. */
 export interface MenuVariantUpsertPayload {
   optionLabels: Record<string, string>
   label: string
   price: number
   stockTargetMenuId: number | null
-  /** REV 2.11: sumber modal untuk varian nonStock (lihat MenuVariant.costSourceMenuId). */
+  /** Sumber modal untuk varian yang tidak punya stok sendiri. */
   costSourceMenuId?: number | null
   isActive: boolean
   displayOrder: number
 }
 
-/** REV 2.10: opsi pilihan slot paket payload (paketComponentSchema.choiceOptions). */
+/** Satu opsi pilihan paket saat menyimpan menu. */
 export interface PaketChoiceOptionUpsertPayload {
   label: string
   targetMenuId: number | null
@@ -229,7 +228,7 @@ export interface PaketChoiceOptionUpsertPayload {
   upcharge: number
 }
 
-/** REV 2.10: komponen paket payload (paketComponentSchema). */
+/** Satu komponen paket saat menyimpan menu. */
 export interface PaketComponentUpsertPayload {
   kind: 'fixed' | 'choice'
   label: string
@@ -240,9 +239,8 @@ export interface PaketComponentUpsertPayload {
   choiceOptions: PaketChoiceOptionUpsertPayload[]
 }
 
-/** REV 2.10: payload upsert menu lengkap dengan catalog layer. Mirror
- * MenuUpsertInput. imageUrl + minStock optional/nullable. optionGroups/variants/
- * paketComponents default [] di backend (Zod) - form boleh kirim []. */
+/** Data lengkap untuk menyimpan satu menu beserta varian & paketnya.
+ *  optionGroups/variants/paketComponents boleh dikirim kosong ([]). */
 export interface MenuUpsertPayload {
   name: string
   category: string
@@ -255,8 +253,8 @@ export interface MenuUpsertPayload {
   optionGroups: OptionGroupUpsertPayload[]
   variants: MenuVariantUpsertPayload[]
   paketComponents: PaketComponentUpsertPayload[]
-  /** REV 2.11: harga modal / COGS (leaf/simple). Owner-only; backend log perubahan
-   * ke MenuCostMovement. Variant/paket parent biarkan 0/null (modal di leaf). */
+  /** Harga modal (HPP). Khusus pemilik; server mencatat tiap perubahannya. Biarkan
+   *  kosong untuk menu varian/paket induk. */
   cost?: number | null
 }
 
@@ -273,23 +271,21 @@ export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
 
 export type TransactionStatus = 'open' | 'paid' | 'void'
 
-/** REV 2.6: payment method code adalah string dinamis (snake_case lowercase) yang
- * sumbernya tabel `payment_methods` di backend. Tidak ada lagi enum hardcoded di FE.
- * Konsumer pakai `paymentMethodService.list()` untuk fetch master metode + label +
- * colorHex + iconName + bank assignment.
- *
- * Backwards compatibility: tipe alias `PaymentMethod = string` dipertahankan
- * sementara supaya import existing (di transactionService, PaymentModal, dll) tidak
- * pecah. Phase 11+ akan refactor konsumer untuk drop alias ini sepenuhnya. */
+/** Kode metode bayar berupa teks bebas (mis. "cash", "qris") yang sumbernya daftar
+ * metode bayar di server — bukan daftar tetap di frontend. Ambil detail label/warna/
+ * ikon lewat paymentMethodService.list(). */
 export type PaymentMethod = string
 
-/** REV 2.5: payment slice per Transaction. Single tender = 1 record, split tender = N.
- * sum(payments.amount) === Transaction.total saat status=paid. */
+/** Satu kali pembayaran pada sebuah pesanan. Bayar sekaligus = 1 baris; bayar dicicil
+ * = beberapa baris. Jumlah semua baris = total pesanan saat sudah lunas. */
 export interface TransactionPayment {
   id: number
   method: PaymentMethod
   bank: string | null
   amount: number
+  /** Uang tunai yang diterima dari pelanggan untuk pembayaran ini. null = non-tunai /
+   *  data lama. Kembalian = cashReceived − amount. Dipakai di struk. */
+  cashReceived: number | null
   recordedAt: string
   recordedById: number
   recordedByName: string
@@ -302,26 +298,23 @@ export interface TransactionItem {
   qty: number
   unitPrice: number
   subtotal: number
-  /** REV 2.2: hasil pilihan SubOptionsModal untuk paket. */
+  /** Cara lama menyimpan pilihan paket (berdasarkan nama). */
   subOptionsSelected: Record<string, string> | null
-  /** REV 2.4: catatan per item dari waiter/kasir saat input order - komunikasi
-   * customer ke dapur (mis. "kurang manis", "pedas level 2", "Panas"/"Dingin"
-   * untuk teh & jeruk yang ambigu suhu). */
+  /** Catatan per item untuk dapur (mis. "kurang manis", "pedas level 2",
+   * "panas"/"dingin"). */
   notes: string | null
-  /** REV 2.10: varian terjual untuk menu kind=variant (null untuk simple/paket).
-   * Di-emit oleh backend view mapper (toTransactionView). Optional di tipe untuk
-   * backward-compat Tx historis. Dipakai REV 2.14 untuk pre-fill edit varian. */
+  /** Varian yang terjual (null untuk menu biasa/paket). Dipakai juga untuk mengisi
+   * ulang pilihan saat mengubah varian item. */
   variantId?: number | null
-  /** REV 2.10: label varian untuk display (kalau backend mengirimkannya). */
+  /** Teks varian untuk ditampilkan (kalau dikirim server). */
   variantLabel?: string | null
-  /** REV 2.10: baris selection (slot paket + free-preference). Di-emit oleh
-   * backend view mapper; optional di tipe untuk Tx historis tanpa selections. */
+  /** Pilihan paket + preferensi pada item ini (kalau ada). */
   selections?: TransactionItemSelection[]
   createdAt: string
 }
 
-/** REV 2.13: ringkasan transaksi anak yang ter-merge (mergedFrom), untuk struk
- * gabungan. Hanya diisi oleh endpoint detail (GET /transactions/:id). */
+/** Ringkasan pesanan lain yang digabung ke pesanan ini, untuk struk gabungan.
+ * Hanya ada saat mengambil detail satu pesanan. */
 export interface TransactionMergedSource {
   id: number
   tableNumber: number | null
@@ -333,30 +326,28 @@ export interface Transaction {
   id: number
   shiftId: number
   orderType: OrderType
-  /** Wajib int 1-9 kalau dineIn, null kalau takeaway. */
+  /** Nomor meja 1–9 kalau makan di tempat; null kalau bungkus. */
   tableNumber: number | null
-  /** REV 2.3 shift-decoupling: user yang submit order (kasir/owner/waiter). */
+  /** Siapa yang membuat pesanan (kasir/pemilik/pelayan). */
   createdById: number
   createdByName: string
-  /** REV 2.3 shift-decoupling: denormalize dari shift.cashier.name untuk display
-   * "oleh {createdByName} · shift {shiftCashierName}". Sama dengan createdByName
-   * kalau kasir input transaksi-nya sendiri. */
+  /** Nama kasir pemilik shift saat pesanan dibuat. Untuk tampilan "oleh X · shift Y".
+   * Sama dengan createdByName kalau kasir menginput pesanannya sendiri. */
   shiftCashierName: string
   status: TransactionStatus
-  /** REV 2.1: self-reference untuk merge bill. */
+  /** Kalau pesanan ini digabung ke pesanan lain, ini id pesanan tujuannya. */
   mergedIntoId: number | null
   subtotal: number
   discountAmount: number
   taxAmount: number
-  /** REV 2.12: PB1 ditanggung resto (0 kalau dibebankan ke pelanggan / nonaktif). */
+  /** PB1 yang ditanggung toko (0 kalau dibebankan ke pelanggan / pajak nonaktif). */
   taxBorneAmount: number
   total: number
   items: TransactionItem[]
-  /** REV 2.5: payment slices (1 untuk single tender, N untuk split tender).
-   * sum(payments.amount) === total saat status=paid. */
+  /** Daftar pembayaran (1 kalau bayar sekaligus, beberapa kalau dicicil). */
   payments: TransactionPayment[]
-  /** REV 2.13: anak-anak yang ter-merge ke transaksi ini (lengkap dengan item).
-   * Hanya hadir dari GET /transactions/:id (byId), bukan dari list. */
+  /** Pesanan-pesanan yang digabung ke sini (lengkap dengan itemnya). Hanya ada saat
+   * mengambil detail satu pesanan, bukan dari daftar. */
   mergedSources?: TransactionMergedSource[]
   createdAt: string
   paidAt: string | null
@@ -364,38 +355,34 @@ export interface Transaction {
 }
 
 // ============================================================
-// Cart (state lokal di cartStore)
+// Keranjang (data lokal di cartStore)
 // ============================================================
 
 export interface CartItem {
-  /** Unique id lokal supaya 2 entry menu yang sama dengan subOptions berbeda
-   * tetap bisa dibedakan di cart. */
+  /** Id lokal supaya dua baris menu yang sama tapi pilihannya beda tetap bisa dibedakan. */
   id: string
   menuId: number
   menuName: string
-  /** Harga per unit yang dipakai cart/subtotal. Untuk menu varian = harga varian
-   * terpilih (bukan menu.price); simple/paket = menu.price. */
+  /** Harga per unit yang dipakai keranjang. Untuk menu varian = harga varian terpilih;
+   * menu biasa/paket = harga menu. */
   price: number
   qty: number
   notes: string
-  /** LEGACY (pre-REV 2.10): pilihan paket berbasis nama (SubOptionsModal). */
+  /** Cara lama menyimpan pilihan paket (berdasarkan nama). */
   subOptionsSelected: Record<string, string> | null
-  /** REV 2.10: varian terpilih (menu kind=variant). null untuk simple/paket. */
+  /** Varian terpilih (null untuk menu biasa/paket). */
   variantId?: number | null
-  /** REV 2.10: label varian untuk display di cart row (mis. "Paha · Bakar"). */
+  /** Teks varian untuk ditampilkan di baris keranjang (mis. "Paha · Bakar"). */
   variantLabel?: string | null
-  /** REV 2.10: pilihan per slot paket kind=choice. Key = slot label
-   * (PaketComponent.label). Mirror OrderItemInput.paketChoices. */
+  /** Isian tiap slot pilihan paket. Kuncinya = nama slot (mis. "Minuman"). */
   paketChoices?: Record<
     string,
     { targetMenuId: number; variantId?: number | null; chosenLabel: string }
   > | null
-  /** REV 2.10: free-preference (grup affectsVariant=false, mis. Suhu). Tidak
-   * pengaruh harga/stok - cuma display + dipersist sebagai TransactionItemSelection. */
+  /** Preferensi yang tidak mengubah harga/stok (mis. suhu) — cuma dicatat. */
   preferences?: { groupLabel: string; chosenLabel: string }[] | null
-  /** REV stok: konsumsi stok per unit item ini, hasil resolve saat ditambahkan
-   *  (mirror backend resolveStockTargets). Dipakai reservedStockByMenu untuk cap +
-   *  badge stok. Boleh kosong/undefined untuk item nonStock atau data lama. */
+  /** Stok yang dipakai per 1 unit item ini (dihitung saat ditambahkan). Dipakai untuk
+   *  menghitung sisa stok di layar. Boleh kosong untuk item yang stoknya tak dilacak. */
   stockUsage?: { menuId: number; qty: number }[]
   subtotal: number
 }
@@ -427,30 +414,26 @@ export interface Shift {
   cashierName?: string
   openingCash: number
   closedAt: string | null
-  /** REV 2.12: true kalau shift masih open tapi sudah lewat business day-nya. */
+  /** true kalau shift masih buka padahal harinya sudah lewat (telat ditutup). */
   isOverdue?: boolean
   createdAt: string
 }
 
 // ============================================================
-// Payment method + Bank master (REV 2.6)
+// Metode Pembayaran + Bank (data master)
 // ============================================================
 
-/** REV 2.6: ringkasan bank yang ter-assign ke 1 payment method.
- * `isActive=false` artinya bank itu soft-deleted di master - UI render dengan
- * style muted + tooltip "(nonaktif)". */
+/** Ringkasan satu bank yang dipasang ke sebuah metode bayar. isActive=false = bank
+ * dinonaktifkan (ditampilkan redup + tooltip "nonaktif"). */
 export interface BankSummary {
   id: number
   name: string
   isActive: boolean
 }
 
-/** REV 2.6: view payment method dari master `payment_methods` (owner-configurable).
- * - `code` immutable setelah create (foreign-key reference oleh
- *   `transaction_payments.method`, `settlement_method_counts.payment_method_code`).
- * - `requiresBank=true` artinya kasir wajib pilih bank saat record payment
- *   (mis. EDC, transfer).
- * - `iconName` salah satu lucide-react preset yang di-whitelist backend. */
+/** Satu metode bayar yang bisa diatur pemilik. code tidak bisa diubah setelah dibuat.
+ * requiresBank=true → kasir wajib pilih bank saat bayar (mis. EDC, transfer).
+ * iconName = salah satu ikon yang diizinkan. */
 export interface PaymentMethodView {
   id: number
   code: string
@@ -467,8 +450,7 @@ export interface PaymentMethodView {
   updatedAt: string
 }
 
-/** REV 2.6: view bank dari master `banks`. `methodCount` = jumlah payment_method
- * yang link ke bank ini (untuk display di tab Banks). */
+/** Satu bank. methodCount = berapa metode bayar yang memakai bank ini. */
 export interface BankView {
   id: number
   name: string
@@ -477,10 +459,7 @@ export interface BankView {
   createdAt: string
 }
 
-/** REV 2.6: entry agregat per payment method untuk dashboard `byMethod`. Backend
- * kirim sorted descending by total. Method code mapping ke `label` + `colorHex`
- * dari master `payment_methods` (fallback `{label: code, colorHex: '#888888'}`
- * kalau method sudah deleted dari master). */
+/** Total penjualan per metode bayar (untuk laporan). Sudah diurutkan dari yang terbesar. */
 export interface MethodTotalEntry {
   paymentMethodCode: string
   methodLabel: string
@@ -489,25 +468,23 @@ export interface MethodTotalEntry {
 }
 
 // ============================================================
-// Settlement (REV 2.6 - dinamis per payment method code)
+// Setoran akhir hari (Settlement)
 // ============================================================
 
-/** REV 2.6: 1 row per payment_method_code untuk Settlement.
- * counted = jumlah fisik input kasir. system = jumlah aggregate dari
- * transaction_payments. variance = counted - system (computed runtime). */
+/** Satu baris per metode bayar di setoran. counted = jumlah uang yang dihitung kasir;
+ * system = jumlah menurut catatan; variance = selisihnya. */
 export interface SettlementMethodCountView {
   paymentMethodCode: string
   methodLabel: string
   colorHex: string
   counted: number
   system: number
-  /** Pembanding aktual: cash = system + openingCashTotal, non-cash = system. */
+  /** Pembanding: tunai = catatan + modal awal; non-tunai = catatan. */
   expected: number
   variance: number
 }
 
-/** REV 2.6: entry untuk Settlement.preview.system - system totals dari
- * transactions per method code. */
+/** Total menurut catatan sistem per metode bayar (untuk pratinjau setoran). */
 export interface SettlementSystemEntry {
   paymentMethodCode: string
   methodLabel: string
@@ -515,9 +492,7 @@ export interface SettlementSystemEntry {
   total: number
 }
 
-/** REV 2.6: bank breakdown method jadi generic string (drop union
- * 'edc' | 'transfer'). Backend kirim semua payment_method.code yang
- * `requiresBank=true` punya transaksi di periode. */
+/** Rincian uang masuk per bank (untuk metode yang lewat bank). */
 export interface BankBreakdownEntry {
   method: string
   bank: string
@@ -534,17 +509,16 @@ export interface Settlement {
   cashierName: string
   reviewerId: number | null
   reviewerName: string | null
-  /** REV 2.6: array dinamis per payment method code (drop 12 field hardcoded
-   * `system*`/`actual*`/`variance*`). Totals computed runtime di view. */
+  /** Rincian hitungan per metode bayar. */
   methodCounts: SettlementMethodCountView[]
   totalCounted: number
   totalSystem: number
-  /** Σ shift.openingCash tanggal ini (float baseline). */
+  /** Jumlah modal awal semua shift di tanggal ini. */
   openingCashTotal: number
-  /** Σ expected per metode (= totalSystem + openingCashTotal). */
+  /** Total yang seharusnya ada (catatan + modal awal). */
   totalExpected: number
   totalVariance: number
-  /** Reserved untuk future migration; backend Phase 6 belum punya kolom note. */
+  /** Catatan. Belum dipakai — disiapkan untuk nanti. */
   note: string | null
   status: SettlementStatus
   submittedAt: string
@@ -559,26 +533,28 @@ export interface SettlementPreview {
   cashierId: number
   cashierName: string
   closedAt: string | null
-  /** REV 2.6: dinamis array per payment method code. */
+  /** Total menurut catatan, per metode bayar. */
   system: SettlementSystemEntry[]
   totalSystem: number
-  /** Shift-redesign: total modal awal (float baseline) seluruh shift di tanggal bisnis ini. */
+  /** Total modal awal semua shift di tanggal ini. */
   openingCashTotal: number
   bankBreakdown: BankBreakdownEntry[]
   existingSettlementId: number | null
 }
 
 // ============================================================
-// Stok porsi (REV 2.2)
+// Stok porsi
 // ============================================================
 
 export interface PortionStockView {
   menuId: number
   menuName: string
   category: string
-  /** REV 2.8.1: tipe stok menu (portion=tracked, linked=ikut menu lain, nonStock=tak di-track). */
+  /** Foto menu untuk thumbnail di daftar stok. null = belum berfoto. */
+  imageUrl: string | null
+  /** Jenis stok: portion=dilacak, linked=ikut menu lain, nonStock=tidak dilacak. */
   stockType: StockType
-  /** null untuk menu non-portion (linked/nonStock). */
+  /** null untuk menu non-porsi (linked/nonStock). */
   currentQty: number | null
   minStock: number | null
   openingQtyToday: number | null
@@ -586,7 +562,7 @@ export interface PortionStockView {
   suggestedRestockMorning: number
   isLow: boolean
   updatedAt: string
-  /** REV 2.8: timestamp aktivitas manual terbaru (restock/opname). null = belum pernah / non-portion. */
+  /** Kapan terakhir di-stok manual (restock/opname). null = belum pernah / non-porsi. */
   lastStockedAt: string | null
 }
 
@@ -614,7 +590,7 @@ export interface PortionMovementView {
   note: string | null
   userId: number
   userName: string
-  /** REV 2.8: tautan FK ke dokumen sumber (null untuk movement non-transaksi). */
+  /** Tautan ke pesanan sumbernya (null kalau bukan dari penjualan). */
   transactionId: number | null
   transactionItemId: number | null
   createdAt: string
@@ -625,7 +601,7 @@ export interface PortionStockDetail extends PortionStockView {
 }
 
 // ============================================================
-// REV 2.11 - COGS / Harga Modal per menu (audit log perubahan)
+// Harga Modal (HPP) per menu — riwayat perubahannya
 // ============================================================
 
 export type MenuCostChangeReason = 'initialSet' | 'manualEdit'
@@ -645,7 +621,7 @@ export interface MenuCostMovementView {
 }
 
 // ============================================================
-// Bill (owner-only)
+// Bill (khusus pemilik)
 // ============================================================
 
 export type BillCategory = 'kebersihan' | 'listrik' | 'air' | 'parkir' | 'sewa'
@@ -670,7 +646,26 @@ export interface Bill {
 }
 
 // ============================================================
-// Common API response
+// Daftar tunggu meja (waiting list)
+// ============================================================
+
+export type WaitingStatus = 'waiting' | 'seated' | 'cancelled'
+
+export interface WaitingEntry {
+  id: number
+  name: string
+  partySize: number // jumlah orang
+  note: string | null
+  status: WaitingStatus
+  createdAt: string // dasar urutan antre (yang lebih awal didahulukan)
+  seatedAt: string | null
+  seatedTableNumber: number | null
+  createdById: number
+  createdByName: string | null
+}
+
+// ============================================================
+// Bentuk balasan server (selalu sama)
 // ============================================================
 
 export interface ApiResponse<T> {

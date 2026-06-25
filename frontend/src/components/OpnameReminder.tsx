@@ -1,12 +1,9 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ClipboardList, ArrowRight } from 'lucide-react'
-import { settingsService } from '@/services/settingsService'
-import { portionService } from '@/services/portionService'
-import { useAuthStore } from '@/stores/authStore'
 import { isAfterMorningStart } from '@/lib/shiftWindow'
+import { useOpnameReminder } from '@/features/stock/useOpnameReminder'
 import { Button } from '@/design-system/primitives'
 
 const AUTO_HIDE_MS = 8000
@@ -24,30 +21,21 @@ function restoToday(tz: string): string {
 // opname tercatat (status di-refetch berkala).
 export default function OpnameReminder() {
   const navigate = useNavigate()
-  const role = useAuthStore((s) => s.user?.role)
-  const enabled = role === 'cashier' || role === 'waiter'
-
-  const settingsQ = useQuery({ queryKey: ['settings'], queryFn: settingsService.get, enabled })
-  const statusQ = useQuery({
-    queryKey: ['opname-status'],
-    queryFn: () => portionService.opnameStatus(),
-    enabled,
-    refetchInterval: 60_000,
-  })
+  // Data (pengaturan + status opname) diambil hook; komponen ini urus tampilannya saja.
+  const { enabled, settings, opnameStatus } = useOpnameReminder()
 
   const [hidden, setHidden] = useState(false)
   const [paused, setPaused] = useState(false)
 
-  const settings = settingsQ.data
   const today = settings ? restoToday(settings.timezone) : null
   const dismissedToday = today !== null && localStorage.getItem(STORAGE_KEY) === today
 
   const visible =
     enabled &&
     !!settings &&
-    !!statusQ.data &&
+    !!opnameStatus &&
     isAfterMorningStart(settings) &&
-    !statusQ.data.doneToday &&
+    !opnameStatus.doneToday &&
     !dismissedToday &&
     !hidden
 
