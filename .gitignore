@@ -97,6 +97,9 @@ Untitled.mdj
 docs/Skripsi Ezra Brilliant *.docx
 docs/~$*.docx
 
+# Buku manual (>100MB, lewat batas GitHub - simpan di Drive / GitHub Release, jangan di git)
+docs/buku manual.zip
+
 # Package locks (optional - uncomment if you want to ignore)
 # package-lock.json
 # yarn.lock
